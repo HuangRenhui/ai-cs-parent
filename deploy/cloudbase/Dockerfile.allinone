@@ -1,0 +1,65 @@
+# ai-cs-parent all-in-one 镜像
+# 一个容器里跑：nginx + 9 个 Spring Boot 模块 + MySQL 8 + Redis 7 + etcd + MinIO + Milvus 2.4
+# 构建上下文由 deploy/cloudbase/stage.js 生成（各模块源码 + 前端源码 + 种子 SQL + 本目录文件）
+
+# ---------- 后端：一次 Maven 反应器构建全部模块 ----------
+FROM maven:3.9-eclipse-temurin-21 AS backend
+WORKDIR /build
+COPY maven-settings.xml /root/.m2/settings.xml
+COPY . .
+# 父 pom 未声明 spring-boot-maven-plugin，普通 jar 没有 Main-Class。
+# 不改动 pom：依赖统一复制到共享 lib，运行时用 java -cp 显式指定主类。
+RUN mvn -B -q clean install -Dmaven.test.skip=true \
+    && mkdir -p /jars/lib /jars/gateway-lib \
+    && mvn -B -q dependency:copy-dependencies -pl ai-cs-gateway \
+         -DoutputDirectory=/jars/gateway-lib -DincludeScope=runtime -Dsilent=true \
+    && for m in websocket agent knowledge base-service workorder open ops job; do \
+         mvn -B -q dependency:copy-dependencies -pl "ai-cs-$m" \
+             -DoutputDirectory=/jars/lib -DincludeScope=runtime -Dsilent=true; \
+       done \
+    && for m in gateway websocket agent knowledge base-service workorder open ops job; do \
+         j="$(find /build/ai-cs-$m/target -maxdepth 1 -name '*.jar' | head -1)"; \
+         test -n "$j" || { echo "[backend] 缺少模块 jar: $m"; exit 1; }; \
+         cp "$j" "/jars/$m.jar"; \
+       done
+
+# ---------- 前端：release 构建，关闭 mock ----------
+FROM node:20-alpine AS frontend
+WORKDIR /build
+COPY ai-cs-frontend/package.json ai-cs-frontend/package-lock.json ./
+RUN npm config set registry https://registry.npmmirror.com \
+    && npm ci --no-audit --no-fund
+COPY ai-cs-frontend/ ./
+ENV VITE_USE_REAL_API=true
+RUN npm run build:release
+
+# ---------- 运行镜像 ----------
+FROM eclipse-temurin:21-jre-noble
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Asia/Shanghai \
+    LANG=C.UTF-8
+
+RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
+    && chmod +x /usr/sbin/policy-rc.d \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        mysql-server redis-server nginx curl ca-certificates tzdata libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* /var/lib/mysql \
+    && rm -f /usr/sbin/policy-rc.d \
+    && mkdir -p /app/logs /data/mysql /data/redis /data/etcd /data/minio /opt/seed /usr/share/nginx/html
+
+# Milvus 三件套的二进制直接取自官方镜像，避免运行时联网下载
+COPY --from=quay.io/coreos/etcd:v3.5.5 /usr/local/bin/etcd /usr/local/bin/etcd
+COPY --from=minio/minio:RELEASE.2023-03-20T20-16-18Z /opt/bin/minio /usr/local/bin/minio
+COPY --from=milvusdb/milvus:v2.4.10 /milvus /milvus
+
+COPY --from=backend /jars /app/jars
+COPY --from=frontend /build/dist /usr/share/nginx/html
+COPY seed/ /opt/seed/
+COPY nginx-allinone.conf /etc/nginx/nginx.conf
+COPY allinone-entrypoint.sh /usr/local/bin/allinone-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/allinone-entrypoint.sh \
+    && chmod +x /usr/local/bin/allinone-entrypoint.sh
+
+EXPOSE 80
+ENTRYPOINT ["/usr/local/bin/allinone-entrypoint.sh"]

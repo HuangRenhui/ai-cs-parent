@@ -78,7 +78,7 @@ class JwtUtilTest {
     @Test
     @DisplayName("获取UserId - 无效Token返回null")
     void testGetUserId_InvalidToken() {
-        assertNull(JwtUtil.getUserId(null));
+        assertNull(JwtUtil.getUserId((String) null));
         assertNull(JwtUtil.getUserId("invalid"));
     }
 

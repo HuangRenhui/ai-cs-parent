@@ -6,6 +6,10 @@ server:
 spring:
   application:
     name: ai-cs-gateway
+  # 单体镜像里 api 模块会带入多个同名 FeignClientSpecification，
+  # 不开启覆盖会导致网关启动失败（Spring Boot 3 默认禁止 bean 覆盖）
+  main:
+    allow-bean-definition-overriding: true
   data:
     redis:
       host: ${REDIS_HOST:localhost}
