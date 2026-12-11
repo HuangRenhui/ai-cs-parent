@@ -1,0 +1,194 @@
+package com.ai.cs.base.service;
+
+import com.ai.cs.base.entity.Agent;
+import com.ai.cs.base.entity.ChatSession;
+import com.ai.cs.base.mapper.ChatSessionMapper;
+import com.ai.cs.common.dto.TransferResultDTO;
+import com.ai.cs.common.enums.AgentStatusEnum;
+import com.ai.cs.common.enums.SessionStatusEnum;
+import com.ai.cs.common.security.JwtContext;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.Spy;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+
+import java.time.Duration;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 转人工坐席分配：同租户在线、最少负载、幂等与 Redis 降级。
+ */
+@ExtendWith(MockitoExtension.class)
+@DisplayName("ChatSessionService.markTransferred")
+class ChatSessionTransferTest {
+
+    private static final String TENANT = "tenant-a";
+
+    @Mock
+    private AgentService agentService;
+    @Mock
+    private ChatSessionMapper chatSessionMapper;
+    @Mock
+    private StringRedisTemplate redisTemplate;
+    @Mock
+    private ValueOperations<String, String> valueOperations;
+
+    @Spy
+    @InjectMocks
+    private ChatSessionService service;
+
+    @BeforeAll
+    static void initTableInfo() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ChatSession.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), Agent.class);
+    }
+
+    @BeforeEach
+    void setUp() {
+        JwtContext.setCurrentUser(1L, "tester", TENANT);
+        lenient().doReturn(chatSessionMapper).when(service).getBaseMapper();
+        lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        lenient().when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(false);
+    }
+
+    @AfterEach
+    void clear() {
+        JwtContext.clear();
+    }
+
+    @Test
+    @DisplayName("同租户在线坐席中选择进行中人工会话最少的一位")
+    void picksLeastBusyOnlineAgent() {
+        when(agentService.list(any(Wrapper.class))).thenReturn(List.of(
+                agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()),
+                agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode())));
+        doReturn(List.of(held(1L), held(1L), held(2L))).when(service).list(any(Wrapper.class));
+
+        assertEquals(2L, service.pickLeastBusyOnlineAgent(TENANT));
+    }
+
+    @Test
+    @DisplayName("无在线坐席时保持排队，不写入坐席")
+    void noOnlineAgentStaysQueued() {
+        ChatSession session = session(null, 1);
+        doReturn(session).when(service).getOne(any(Wrapper.class));
+        when(agentService.list(any(Wrapper.class))).thenReturn(List.of());
+        when(chatSessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
+
+        TransferResultDTO result = service.markTransferred("s1");
+
+        assertNull(result.getAgentId());
+        assertEquals("综合客服", result.getSkill());
+        assertEquals(0, result.getWaitSeconds());
+        verify(chatSessionMapper).update(any(), any(Wrapper.class));
+    }
+
+    @Test
+    @DisplayName("分配到坐席后按工号与姓名回填接待卡")
+    void assignedAgentIsReturned() {
+        ChatSession session = session(null, 1);
+        doReturn(session).when(service).getOne(any(Wrapper.class));
+        when(agentService.list(any(Wrapper.class))).thenReturn(List.of(
+                agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()),
+                agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode())));
+        doReturn(List.of(held(1L), held(1L))).when(service).list(any(Wrapper.class));
+        doAnswer(invocation -> {
+            session.setAgentId(2L);
+            return 1;
+        }).when(chatSessionMapper).update(any(), any(Wrapper.class));
+        when(agentService.getOne(any(Wrapper.class))).thenReturn(
+                agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode()));
+
+        TransferResultDTO result = service.markTransferred("s1");
+
+        assertEquals(2L, result.getAgentId());
+        assertEquals("A002", result.getAgentNo());
+        assertEquals("a002", result.getAgentAccount());
+        assertEquals("小王", result.getAgentName());
+    }
+
+    @Test
+    @DisplayName("已分配会话重复转接时直接返回原坐席，不重复写库")
+    void repeatedTransferKeepsOriginalAgent() {
+        ChatSession session = session(7L, 2);
+        doReturn(session).when(service).getOne(any(Wrapper.class));
+        when(agentService.getOne(any(Wrapper.class))).thenReturn(
+                agent(7L, "a007", "老坐席", AgentStatusEnum.ONLINE.getCode()));
+
+        TransferResultDTO result = service.markTransferred("s1");
+
+        assertEquals(7L, result.getAgentId());
+        assertEquals("a007", result.getAgentAccount());
+        verify(chatSessionMapper, never()).update(any(), any(Wrapper.class));
+        verify(agentService, never()).list(any(Wrapper.class));
+    }
+
+    @Test
+    @DisplayName("Redis 不可用时降级为无锁分配，不阻断转人工")
+    void redisFailureDegradesToNoLock() {
+        when(redisTemplate.opsForValue()).thenThrow(new RuntimeException("redis down"));
+        ChatSession session = session(null, 1);
+        doReturn(session).when(service).getOne(any(Wrapper.class));
+        when(agentService.list(any(Wrapper.class))).thenReturn(List.of(
+                agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode())));
+        doReturn(List.of()).when(service).list(any(Wrapper.class));
+        doAnswer(invocation -> {
+            session.setAgentId(1L);
+            return 1;
+        }).when(chatSessionMapper).update(any(), any(Wrapper.class));
+        when(agentService.getOne(any(Wrapper.class))).thenReturn(
+                agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()));
+
+        TransferResultDTO result = service.markTransferred("s1");
+
+        assertEquals(1L, result.getAgentId());
+        verify(chatSessionMapper).update(any(), any(Wrapper.class));
+    }
+
+    private Agent agent(Long id, String account, String name, int status) {
+        Agent agent = new Agent();
+        agent.setId(id);
+        agent.setTenantCode(TENANT);
+        agent.setAgentAccount(account);
+        agent.setAgentName(name);
+        agent.setAgentStatus(status);
+        return agent;
+    }
+
+    private ChatSession session(Long agentId, Integer sessionType) {
+        ChatSession session = new ChatSession();
+        session.setId(1L);
+        session.setSessionId("s1");
+        session.setVisitorRef("v1");
+        session.setCustomerId(0L);
+        session.setAgentId(agentId);
+        session.setSessionType(sessionType);
+        session.setSessionStatus(SessionStatusEnum.ONGOING.getCode());
+        return session;
+    }
+
+    private ChatSession held(Long agentId) {
+        ChatSession session = new ChatSession();
+        session.setId(agentId == null ? 0L : agentId + 100L);
+        session.setAgentId(agentId);
+        session.setSessionType(2);
+        session.setSessionStatus(SessionStatusEnum.ONGOING.getCode());
+        return session;
+    }
+}

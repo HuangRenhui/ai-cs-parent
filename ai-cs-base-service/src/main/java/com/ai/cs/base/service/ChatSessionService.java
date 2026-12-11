@@ -25,6 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,11 +35,13 @@ import jakarta.annotation.Resource;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * 聊天会话与消息业务逻辑
@@ -311,31 +314,159 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         fireWebhook("session_end", session);
     }
 
+    /** 转人工分配锁的 TTL（秒）：只覆盖一次「选人 + 条件更新」，避免异常时长期阻塞 */
+    private static final long TRANSFER_LOCK_TTL_SECONDS = 5L;
+    /** 默认技能组：技能组路由尚未落地，统一挂在综合客服 */
+    private static final String DEFAULT_SKILL_GROUP = "综合客服";
+    /** 按 value 比对释放锁，防止锁超时后误删其他请求的锁 */
+    private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            Long.class);
+
     /**
-     * 转人工：会话类型改为人工，状态保持进行中（占位）
+     * 转人工：会话类型改为人工，按「同租户 + 在线 + 当前接待数最少」分配坐席。
      *
-     * <p>TODO 后续实现：按「在线 + 当前接待数最少」分配坐席，并发时用 Redis 短锁降低重复分配；
-     * 无在线坐席时仍改类型，agentId 留空，由班长后续手动派单；并回传坐席工号/姓名供前端接待卡展示。</p>
+     * <p>无在线坐席时仍改类型，agentId 留空由班长后续手动派单；已分配的会话重复调用直接返回原坐席，
+     * 不重复累加负载。Redis 仅用于串行化选人；Redis 不可用时降级为无锁执行，由条件更新兜底。</p>
      *
      * @param sessionId 会话标识
-     * @return 接待卡信息，占位时只带默认技能组、无坐席
+     * @return 已分配时带坐席工号/姓名，排队时只带默认技能组
      */
     public TransferResultDTO markTransferred(String sessionId) {
         if (!StringUtils.hasText(sessionId)) {
             throw new BusinessException("会话ID不能为空");
         }
-        SessionDTO dto = new SessionDTO();
-        dto.setSessionId(sessionId);
-        ChatSession session = ensureSession(dto);
-        session.setSessionType(2);
-        session.setSessionStatus(SessionStatusEnum.ONGOING.getCode());
-        this.updateById(session);
-        fireWebhook("transfer_agent", session);
-        log.info("[占位] 转人工（暂不分配坐席）sessionId={}", sessionId);
+        String tenant = JwtContext.resolveTenantCode(null);
+        String lockKey = RedisKeyConst.TRANSFER_ASSIGN_LOCK + tenant;
+        String lockValue = UUID.randomUUID().toString();
+        boolean locked = tryLock(lockKey, lockValue);
+        try {
+            SessionDTO dto = new SessionDTO();
+            dto.setSessionId(sessionId);
+            ChatSession session = ensureSession(dto);
+            // 访客只能转自己的会话；ensureSession 会先补写旧会话的 visitorRef
+            assertReadableByCurrentUser(sessionId);
 
+            // 已派单：重复点击不换坐席，避免负载被重复计算
+            if (Integer.valueOf(2).equals(session.getSessionType()) && session.getAgentId() != null) {
+                return toTransferResult(session.getAgentId(), tenant, 0);
+            }
+
+            Long agentId = pickLeastBusyOnlineAgent(tenant);
+            if (agentId == null) {
+                // 无在线坐席：只改会话类型，agentId 留空供后续派单
+                int rows = this.getBaseMapper().update(null, new LambdaUpdateWrapper<ChatSession>()
+                        .eq(ChatSession::getSessionId, sessionId)
+                        .set(ChatSession::getSessionType, 2)
+                        .set(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
+                if (rows == 0) {
+                    throw new BusinessException("会话更新失败");
+                }
+            } else {
+                // 条件更新保证同一会话只派一人；并发下抢输的请求按库里真实坐席返回
+                int rows = this.getBaseMapper().update(null, new LambdaUpdateWrapper<ChatSession>()
+                        .eq(ChatSession::getSessionId, sessionId)
+                        .and(w -> w.isNull(ChatSession::getAgentId).or().eq(ChatSession::getAgentId, 0L))
+                        .set(ChatSession::getAgentId, agentId)
+                        .set(ChatSession::getSessionType, 2)
+                        .set(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
+                if (rows == 0) {
+                    session = getBySessionId(sessionId);
+                    return toTransferResult(session == null ? null : session.getAgentId(), tenant, 0);
+                }
+            }
+
+            session = getBySessionId(sessionId);
+            fireWebhook("transfer_agent", session);
+            log.info("转人工分配 sessionId={} tenant={} agentId={}", sessionId, tenant,
+                    session == null ? null : session.getAgentId());
+            return toTransferResult(session == null ? null : session.getAgentId(), tenant, 0);
+        } finally {
+            if (locked) {
+                unlock(lockKey, lockValue);
+            }
+        }
+    }
+
+    /**
+     * 在当前租户的在线坐席里选「进行中人工会话数最少」的一位；数量相同时 ID 小的优先。
+     */
+    Long pickLeastBusyOnlineAgent(String tenant) {
+        List<Agent> online = agentService.list(new LambdaQueryWrapper<Agent>()
+                .eq(Agent::getTenantCode, tenant)
+                .eq(Agent::getAgentStatus, AgentStatusEnum.ONLINE.getCode())
+                .orderByAsc(Agent::getId));
+        if (online == null || online.isEmpty()) {
+            return null;
+        }
+        List<Long> candidateIds = online.stream().map(Agent::getId).toList();
+        List<ChatSession> ongoing = this.list(new LambdaQueryWrapper<ChatSession>()
+                .select(ChatSession::getId, ChatSession::getAgentId)
+                .in(ChatSession::getAgentId, candidateIds)
+                .eq(ChatSession::getSessionType, 2)
+                .eq(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
+        Map<Long, Long> loadByAgent = ongoing.stream()
+                .filter(item -> item.getAgentId() != null)
+                .collect(Collectors.groupingBy(ChatSession::getAgentId, Collectors.counting()));
+        Long bestId = null;
+        long bestLoad = Long.MAX_VALUE;
+        for (Agent agent : online) {
+            long load = loadByAgent.getOrDefault(agent.getId(), 0L);
+            if (load < bestLoad) {
+                bestLoad = load;
+                bestId = agent.getId();
+            }
+        }
+        return bestId;
+    }
+
+    /**
+     * 尝试获取租户维度的分配短锁；Redis 不可用或锁被占用时返回 false（降级无锁，由条件更新兜底）。
+     */
+    private boolean tryLock(String lockKey, String lockValue) {
+        if (redisTemplate == null) {
+            return false;
+        }
+        try {
+            Boolean ok = redisTemplate.opsForValue().setIfAbsent(
+                    lockKey, lockValue, Duration.ofSeconds(TRANSFER_LOCK_TTL_SECONDS));
+            return Boolean.TRUE.equals(ok);
+        } catch (Exception e) {
+            log.warn("转人工分配锁获取失败，降级为无锁执行: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /** 只释放自己持有的锁，避免锁超时后误删他人锁 */
+    private void unlock(String lockKey, String lockValue) {
+        if (redisTemplate == null) {
+            return;
+        }
+        try {
+            redisTemplate.execute(UNLOCK_SCRIPT, Collections.singletonList(lockKey), lockValue);
+        } catch (Exception e) {
+            log.debug("转人工分配锁释放失败: {}", e.getMessage());
+        }
+    }
+
+    /** 已分配的会话转成前端接待卡字段；排队时只带默认技能组 */
+    private TransferResultDTO toTransferResult(Long agentId, String tenant, int waitSeconds) {
         TransferResultDTO result = new TransferResultDTO();
-        result.setSkill("综合客服");
-        result.setWaitSeconds(0);
+        result.setSkill(DEFAULT_SKILL_GROUP);
+        result.setWaitSeconds(waitSeconds);
+        if (agentId == null) {
+            return result;
+        }
+        result.setAgentId(agentId);
+        result.setAgentNo(TransferResultDTO.toAgentNo(agentId));
+        Agent agent = agentService.getOne(new LambdaQueryWrapper<Agent>()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getTenantCode, tenant)
+                .last("limit 1"));
+        if (agent != null) {
+            result.setAgentAccount(agent.getAgentAccount());
+            result.setAgentName(agent.getAgentName());
+        }
         return result;
     }
 
