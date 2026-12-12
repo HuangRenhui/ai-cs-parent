@@ -73,6 +73,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         }
         // 匿名访客身份只认令牌，请求体里的 visitorRef 不可信
         String tokenVisitorRef = currentVisitorRef();
+        // 租户同样只认令牌；内部调用经 ServletJwtAuthFilter 绑定 X-Tenant-Id 后也能取到
+        String tenant = JwtContext.resolveTenantCode(null);
         // 幂等处理：同一 sessionId 重复进入直接复用旧会话
         ChatSession existing = this.getOne(new LambdaQueryWrapper<ChatSession>()
                 .eq(ChatSession::getSessionId, dto.getSessionId())
@@ -93,10 +95,17 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
                 existing.setVisitorRef(dto.getVisitorRef().trim());
                 this.updateById(existing);
             }
+            // 旧会话缺租户时只给已验证归属的访客回填，避免坐席用自己租户抢占历史会话
+            if (!StringUtils.hasText(existing.getTenantCode()) && tokenVisitorRef != null
+                    && tokenVisitorRef.equals(existing.getVisitorRef())) {
+                existing.setTenantCode(tenant);
+                this.updateById(existing);
+            }
             return existing;
         }
         ChatSession session = new ChatSession();
         session.setSessionId(dto.getSessionId());
+        session.setTenantCode(tenant);
         if (tokenVisitorRef != null) {
             // 访客不能指定 customerId，避免把匿名会话挂到他人客户档案
             session.setCustomerId(0L);
@@ -156,8 +165,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
     /**
      * 校验当前用户是否有权读取该会话的消息。
      *
-     * <p>访客只能读自己 visitorRef 的会话；坐席放行（租户维度的隔离依赖 customer 归属，
-     * 后续补 tenant_code 后在此处一并收口）。会话不存在时按空结果处理。</p>
+     * <p>访客只能读自己 visitorRef 的会话；双方都有 tenant_code 时还须租户一致。
+     * 平台级账号（令牌无租户）不做租户过滤。会话不存在时按空结果处理。</p>
      */
     public void assertReadableByCurrentUser(String sessionId) {
         ChatSession session = getBySessionId(sessionId);
@@ -169,6 +178,11 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
             if (!StringUtils.hasText(visitorRef) || !visitorRef.equals(session.getVisitorRef())) {
                 throw new BusinessException(403, "无权访问该会话");
             }
+        }
+        String currentTenant = JwtContext.getCurrentTenantCode();
+        if (StringUtils.hasText(currentTenant) && StringUtils.hasText(session.getTenantCode())
+                && !currentTenant.equals(session.getTenantCode())) {
+            throw new BusinessException(403, "无权访问该会话");
         }
     }
 
@@ -256,7 +270,9 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
      * 查询全部会话（按开始时间倒序，最新的在前；兜底最多 200 条）
      */
     public List<ChatSession> listSessions() {
-        return this.list(new LambdaQueryWrapper<ChatSession>()
+        LambdaQueryWrapper<ChatSession> wrapper = new LambdaQueryWrapper<>();
+        applyTenantFilter(wrapper);
+        return this.list(wrapper
                 .orderByDesc(ChatSession::getStartTime)
                 .last("limit 200"));
     }
@@ -269,6 +285,7 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         int size = Math.min(Math.max(pageSize, 1), 100);
         int page = Math.max(pageNum, 1);
         LambdaQueryWrapper<ChatSession> wrapper = new LambdaQueryWrapper<>();
+        applyTenantFilter(wrapper);
         if (sessionStatus != null) {
             wrapper.eq(ChatSession::getSessionStatus, sessionStatus);
         }
@@ -284,6 +301,14 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         wrapper.orderByDesc(ChatSession::getStartTime);
         Page<ChatSession> result = this.page(new Page<>(page, size), wrapper);
         return PageResult.of(result.getRecords(), result.getTotal(), page, size);
+    }
+
+    /** 令牌带租户时按租户过滤；平台级账号（令牌无租户）保持全量视角 */
+    private void applyTenantFilter(LambdaQueryWrapper<ChatSession> wrapper) {
+        String tenant = JwtContext.getCurrentTenantCode();
+        if (StringUtils.hasText(tenant)) {
+            wrapper.eq(ChatSession::getTenantCode, tenant);
+        }
     }
 
     /**
@@ -346,17 +371,20 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
             ChatSession session = ensureSession(dto);
             // 访客只能转自己的会话；ensureSession 会先补写旧会话的 visitorRef
             assertReadableByCurrentUser(sessionId);
+            // 已有租户的会话不能被平台级账号改写成 default
+            String sessionTenant = StringUtils.hasText(session.getTenantCode()) ? session.getTenantCode() : tenant;
 
             // 已派单：重复点击不换坐席，避免负载被重复计算
             if (Integer.valueOf(2).equals(session.getSessionType()) && session.getAgentId() != null) {
-                return toTransferResult(session.getAgentId(), tenant, 0);
+                return toTransferResult(session.getAgentId(), sessionTenant, 0);
             }
 
-            Long agentId = pickLeastBusyOnlineAgent(tenant);
+            Long agentId = pickLeastBusyOnlineAgent(sessionTenant);
             if (agentId == null) {
                 // 无在线坐席：只改会话类型，agentId 留空供后续派单
                 int rows = this.getBaseMapper().update(null, new LambdaUpdateWrapper<ChatSession>()
                         .eq(ChatSession::getSessionId, sessionId)
+                        .set(ChatSession::getTenantCode, sessionTenant)
                         .set(ChatSession::getSessionType, 2)
                         .set(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
                 if (rows == 0) {
@@ -367,20 +395,21 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
                 int rows = this.getBaseMapper().update(null, new LambdaUpdateWrapper<ChatSession>()
                         .eq(ChatSession::getSessionId, sessionId)
                         .and(w -> w.isNull(ChatSession::getAgentId).or().eq(ChatSession::getAgentId, 0L))
+                        .set(ChatSession::getTenantCode, sessionTenant)
                         .set(ChatSession::getAgentId, agentId)
                         .set(ChatSession::getSessionType, 2)
                         .set(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
                 if (rows == 0) {
                     session = getBySessionId(sessionId);
-                    return toTransferResult(session == null ? null : session.getAgentId(), tenant, 0);
+                    return toTransferResult(session == null ? null : session.getAgentId(), sessionTenant, 0);
                 }
             }
 
             session = getBySessionId(sessionId);
             fireWebhook("transfer_agent", session);
-            log.info("转人工分配 sessionId={} tenant={} agentId={}", sessionId, tenant,
+            log.info("转人工分配 sessionId={} tenant={} agentId={}", sessionId, sessionTenant,
                     session == null ? null : session.getAgentId());
-            return toTransferResult(session == null ? null : session.getAgentId(), tenant, 0);
+            return toTransferResult(session == null ? null : session.getAgentId(), sessionTenant, 0);
         } finally {
             if (locked) {
                 unlock(lockKey, lockValue);
@@ -482,10 +511,14 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         if (!StringUtils.hasText(visitorRef) || customerId == null || customerId <= 0L) {
             throw new BusinessException("访客标识和客户ID不能为空");
         }
-        int rows = this.getBaseMapper().update(null, new LambdaUpdateWrapper<ChatSession>()
+        LambdaUpdateWrapper<ChatSession> wrapper = new LambdaUpdateWrapper<ChatSession>()
                 .eq(ChatSession::getVisitorRef, visitorRef.trim())
-                .and(w -> w.eq(ChatSession::getCustomerId, 0L).or().isNull(ChatSession::getCustomerId))
-                .set(ChatSession::getCustomerId, customerId));
+                .and(w -> w.eq(ChatSession::getCustomerId, 0L).or().isNull(ChatSession::getCustomerId));
+        String tenant = JwtContext.getCurrentTenantCode();
+        if (StringUtils.hasText(tenant)) {
+            wrapper.eq(ChatSession::getTenantCode, tenant);
+        }
+        int rows = this.getBaseMapper().update(null, wrapper.set(ChatSession::getCustomerId, customerId));
         log.info("匿名会话合并 visitorRef={} customerId={} updated={}", visitorRef, customerId, rows);
         return rows;
     }

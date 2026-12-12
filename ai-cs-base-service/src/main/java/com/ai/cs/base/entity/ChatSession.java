@@ -20,6 +20,8 @@ public class ChatSession extends BaseEntity {
     private Long id;
     /** 会话唯一标识（UUID） */
     private String sessionId;
+    /** 租户编码：由服务端按登录令牌写入，客户端传入值不生效 */
+    private String tenantCode;
     /** 客户ID（匿名访客为 0） */
     private Long customerId;
     /** 外部访客标识，匿名会话合并时按此字段定位，禁止把全部 customerId=0 的会话并给同一人 */

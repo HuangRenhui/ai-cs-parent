@@ -91,6 +91,7 @@ CREATE TABLE `cs_agent` (
 CREATE TABLE `cs_chat_session` (
     `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '会话ID',
     `session_id` VARCHAR(64) NOT NULL COMMENT '会话唯一标识',
+    `tenant_code` VARCHAR(64) NOT NULL DEFAULT 'default' COMMENT '租户编码',
     `customer_id` BIGINT NOT NULL COMMENT '客户ID',
     `visitor_ref` VARCHAR(128) DEFAULT NULL COMMENT '外部访客标识（匿名会话合并用）',
     `agent_id` BIGINT DEFAULT NULL COMMENT '坐席ID',
@@ -106,7 +107,8 @@ CREATE TABLE `cs_chat_session` (
     KEY `idx_visitor_ref` (`visitor_ref`),
     KEY `idx_agent_id` (`agent_id`),
     KEY `idx_start_time` (`start_time`),
-    KEY `idx_status_start` (`session_status`, `start_time`)
+    KEY `idx_status_start` (`session_status`, `start_time`),
+    KEY `idx_tenant_queue` (`tenant_code`, `session_status`, `session_type`, `agent_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='聊天会话表';
 
 CREATE TABLE `cs_chat_msg` (
