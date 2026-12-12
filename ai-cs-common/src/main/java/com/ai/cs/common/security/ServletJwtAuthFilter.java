@@ -113,7 +113,9 @@ public class ServletJwtAuthFilter extends OncePerRequestFilter {
                 // 非法 userId 时再尝试 JWT
             }
         }
-        // 内部调用（Feign/AI）可能没有用户上下文，此处保持匿名执行；需要身份的接口由 @RequirePermission 拦截
+        // 内部调用（Feign/AI）可能没有用户上下文，但仍带网关/Feign 透传的租户头。
+        // 只绑定租户，不伪造用户身份与权限；需要身份的接口仍由 @RequirePermission 拦截。
+        JwtContext.setTenant(request.getHeader("X-Tenant-Id"));
         if (!JwtContext.setFromRequest(request)) {
             log.debug("内部调用未携带用户身份: {} {}", request.getMethod(), request.getRequestURI());
         }
