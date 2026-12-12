@@ -1,0 +1,212 @@
+package com.ai.cs.base.service;
+
+import com.ai.cs.base.entity.Agent;
+import com.ai.cs.base.entity.ChatMsg;
+import com.ai.cs.base.entity.ChatSession;
+import com.ai.cs.base.entity.Customer;
+import com.ai.cs.base.mapper.AgentMapper;
+import com.ai.cs.base.mapper.ChatMsgMapper;
+import com.ai.cs.base.mapper.ChatSessionMapper;
+import com.ai.cs.base.mapper.CustomerMapper;
+import com.ai.cs.common.enums.AgentStatusEnum;
+import com.ai.cs.common.enums.SessionStatusEnum;
+import com.ai.cs.common.security.JwtContext;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 排队列表与监控指标
+ *
+ * <p>排队态由会话表字段派生：人工会话、进行中、未分配坐席。数据按当前令牌租户过滤，
+ * 平台级账号保持全量视角；手动分配等写操作仍由 QueueController 的演示桩提供。</p>
+ *
+ * @author huangrenhui
+ */
+@Slf4j
+@Service
+public class QueueService {
+
+    private static final int HUMAN_SESSION_TYPE = 2;
+    /** 技能组路由尚未落地，与转人工分配保持一致 */
+    private static final String DEFAULT_SKILL_GROUP = "综合客服";
+    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    @Resource
+    private ChatSessionMapper chatSessionMapper;
+    @Resource
+    private AgentMapper agentMapper;
+    @Resource
+    private ChatMsgMapper chatMsgMapper;
+    @Resource
+    private CustomerMapper customerMapper;
+
+    /** 排队会话列表：按开始时间升序，字段口径与原有 /queue/list 保持一致 */
+    public List<Map<String, Object>> queueItems() {
+        List<ChatSession> queued = queuedSessions();
+        if (queued.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Map<Long, String> customerNames = customerNames(queued);
+        LocalDateTime now = LocalDateTime.now();
+        List<Map<String, Object>> items = new ArrayList<>(queued.size());
+        for (ChatSession session : queued) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("sessionId", session.getSessionId());
+            row.put("customerName", customerName(session, customerNames));
+            row.put("lastMessage", lastMessage(session.getSessionId()));
+            row.put("skillGroup", DEFAULT_SKILL_GROUP);
+            row.put("waitSeconds", waitSeconds(session.getStartTime(), now));
+            row.put("priority", 0);
+            row.put("enqueueTime", session.getStartTime() == null ? "" : session.getStartTime().format(TIME_FORMATTER));
+            items.add(row);
+        }
+        return items;
+    }
+
+    /** 排队监控指标：等待时长、坐席负载与今日分配/放弃量 */
+    public Map<String, Object> monitor() {
+        List<ChatSession> queued = queuedSessions();
+        LocalDateTime now = LocalDateTime.now();
+        List<Long> waits = queued.stream()
+                .map(session -> waitSeconds(session.getStartTime(), now))
+                .toList();
+        long avgWait = waits.isEmpty() ? 0L
+                : Math.round(waits.stream().mapToLong(Long::longValue).average().orElse(0.0));
+        long maxWait = waits.isEmpty() ? 0L : Collections.max(waits);
+
+        List<Agent> online = onlineAgents();
+        Set<Long> onlineIds = online.stream().map(Agent::getId).collect(Collectors.toSet());
+        int busy = busyAgentCount(onlineIds);
+
+        LocalDateTime todayStart = LocalDate.now().atStartOfDay();
+        LambdaQueryWrapper<ChatSession> assigned = humanWrapper()
+                .isNotNull(ChatSession::getAgentId)
+                .ne(ChatSession::getAgentId, 0L)
+                .ge(ChatSession::getStartTime, todayStart);
+        LambdaQueryWrapper<ChatSession> abandoned = humanWrapper()
+                .eq(ChatSession::getSessionStatus, SessionStatusEnum.ENDED.getCode())
+                .and(w -> w.isNull(ChatSession::getAgentId).or().eq(ChatSession::getAgentId, 0L))
+                .ge(ChatSession::getEndTime, todayStart);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("waiting", queued.size());
+        result.put("avgWaitSeconds", avgWait);
+        result.put("maxWaitSeconds", maxWait);
+        result.put("onlineAgents", online.size());
+        result.put("busyAgents", busy);
+        result.put("idleAgents", Math.max(0, online.size() - busy));
+        result.put("assignToday", count(assigned));
+        result.put("abandonToday", count(abandoned));
+        return result;
+    }
+
+    /** 同租户、人工类型的基础条件；租户为空时由平台账号看全量 */
+    private LambdaQueryWrapper<ChatSession> humanWrapper() {
+        LambdaQueryWrapper<ChatSession> wrapper = new LambdaQueryWrapper<ChatSession>()
+                .eq(ChatSession::getSessionType, HUMAN_SESSION_TYPE);
+        applyTenant(wrapper);
+        return wrapper;
+    }
+
+    private List<ChatSession> queuedSessions() {
+        LambdaQueryWrapper<ChatSession> wrapper = humanWrapper()
+                .eq(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode())
+                .and(w -> w.isNull(ChatSession::getAgentId).or().eq(ChatSession::getAgentId, 0L))
+                .orderByAsc(ChatSession::getStartTime);
+        List<ChatSession> sessions = chatSessionMapper.selectList(wrapper);
+        return sessions == null ? List.of() : sessions;
+    }
+
+    private List<Agent> onlineAgents() {
+        LambdaQueryWrapper<Agent> wrapper = new LambdaQueryWrapper<Agent>()
+                .eq(Agent::getAgentStatus, AgentStatusEnum.ONLINE.getCode());
+        String tenant = JwtContext.getCurrentTenantCode();
+        if (StringUtils.hasText(tenant)) {
+            wrapper.eq(Agent::getTenantCode, tenant);
+        }
+        List<Agent> agents = agentMapper.selectList(wrapper);
+        return agents == null ? List.of() : agents;
+    }
+
+    private int busyAgentCount(Set<Long> onlineIds) {
+        if (onlineIds.isEmpty()) {
+            return 0;
+        }
+        LambdaQueryWrapper<ChatSession> wrapper = humanWrapper()
+                .select(ChatSession::getAgentId)
+                .eq(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode())
+                .in(ChatSession::getAgentId, onlineIds)
+                .groupBy(ChatSession::getAgentId);
+        List<ChatSession> busyAgents = chatSessionMapper.selectList(wrapper);
+        return busyAgents == null ? 0 : busyAgents.size();
+    }
+
+    private Map<Long, String> customerNames(List<ChatSession> sessions) {
+        Set<Long> ids = sessions.stream()
+                .map(ChatSession::getCustomerId)
+                .filter(id -> id != null && id > 0L)
+                .collect(Collectors.toSet());
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<Customer> customers = customerMapper.selectList(new LambdaQueryWrapper<Customer>().in(Customer::getId, ids));
+        if (customers == null) {
+            return Map.of();
+        }
+        return customers.stream().collect(Collectors.toMap(Customer::getId,
+                customer -> StringUtils.hasText(customer.getNickname()) ? customer.getNickname() : "客户",
+                (first, ignored) -> first));
+    }
+
+    private String customerName(ChatSession session, Map<Long, String> names) {
+        if (session.getCustomerId() == null || session.getCustomerId() <= 0L) {
+            return "访客";
+        }
+        return names.getOrDefault(session.getCustomerId(), "客户");
+    }
+
+    private String lastMessage(String sessionId) {
+        if (!StringUtils.hasText(sessionId)) {
+            return "";
+        }
+        ChatMsg msg = chatMsgMapper.selectOne(new LambdaQueryWrapper<ChatMsg>()
+                .eq(ChatMsg::getSessionId, sessionId)
+                .orderByDesc(ChatMsg::getId)
+                .last("limit 1"));
+        return msg == null || msg.getMsgContent() == null ? "" : msg.getMsgContent();
+    }
+
+    private long waitSeconds(LocalDateTime start, LocalDateTime now) {
+        if (start == null) {
+            return 0L;
+        }
+        return Math.max(0L, Duration.between(start, now).getSeconds());
+    }
+
+    private int count(LambdaQueryWrapper<ChatSession> wrapper) {
+        Long total = chatSessionMapper.selectCount(wrapper);
+        return total == null ? 0 : total.intValue();
+    }
+
+    private void applyTenant(LambdaQueryWrapper<ChatSession> wrapper) {
+        String tenant = JwtContext.getCurrentTenantCode();
+        if (StringUtils.hasText(tenant)) {
+            wrapper.eq(ChatSession::getTenantCode, tenant);
+        }
+    }
+}

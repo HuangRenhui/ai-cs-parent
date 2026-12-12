@@ -1,6 +1,13 @@
 <template>
   <div class="page-card">
-    <StubBanner />
+    <el-alert
+      type="warning"
+      :closable="false"
+      show-icon
+      title="部分操作仍为演示"
+      description="排队列表与监控指标来自服务端；手动分配、转接与移出仍为演示操作，不写入数据。"
+      style="margin-bottom: 12px"
+    />
     <div class="page-toolbar">
       <div>
         <h3>排队监控</h3>
