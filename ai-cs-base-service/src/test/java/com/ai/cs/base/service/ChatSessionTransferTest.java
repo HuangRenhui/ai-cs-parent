@@ -25,7 +25,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -159,6 +162,67 @@ class ChatSessionTransferTest {
 
         assertEquals(1L, result.getAgentId());
         verify(chatSessionMapper).update(any(), any(Wrapper.class));
+    }
+
+    @Test
+    @DisplayName("坐席上线后按负载把排队会话补派给不同在线坐席")
+    void assignQueuedSessionsSpreadsWaitingSessions() {
+        ChatSession first = queued(11L, "s11");
+        ChatSession second = queued(12L, "s12");
+        AtomicInteger listCalls = new AtomicInteger();
+        // 第 1 次 list 取排队会话，后续 list 是 pickLeastBusyOnlineAgent 统计负载
+        doAnswer(invocation -> listCalls.getAndIncrement() == 0
+                ? List.of(first, second)
+                : List.of(held(1L), held(2L))).when(service).list(any(Wrapper.class));
+        when(agentService.list(any(Wrapper.class))).thenReturn(List.of(
+                agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()),
+                agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode())));
+        when(chatSessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
+        doReturn(first).when(service).getOne(any(Wrapper.class));
+
+        assertEquals(2, service.assignQueuedSessions(TENANT));
+        verify(chatSessionMapper, times(2)).update(any(), any(Wrapper.class));
+
+        // 本批已派一单给坐席 1，再选人时应轮到坐席 2
+        Map<Long, Long> extraLoad = new HashMap<>();
+        extraLoad.put(1L, 1L);
+        assertEquals(2L, service.pickLeastBusyOnlineAgent(TENANT, extraLoad));
+    }
+
+    @Test
+    @DisplayName("无在线坐席时排队会话保持未分配")
+    void assignQueuedSessionsKeepsQueueWithoutOnlineAgent() {
+        AtomicInteger listCalls = new AtomicInteger();
+        doAnswer(invocation -> listCalls.getAndIncrement() == 0
+                ? List.of(queued(13L, "s13"))
+                : List.of()).when(service).list(any(Wrapper.class));
+        when(agentService.list(any(Wrapper.class))).thenReturn(List.of());
+
+        assertEquals(0, service.assignQueuedSessions(TENANT));
+        verify(chatSessionMapper, never()).update(any(), any(Wrapper.class));
+    }
+
+    @Test
+    @DisplayName("上线事件按事件租户补派，空租户不处理")
+    void agentOnlineEventBackfillsEventTenant() {
+        lenient().doReturn(0).when(service).assignQueuedSessions(TENANT);
+        lenient().doReturn(0).when(service).assignQueuedSessions("other-tenant");
+
+        service.onAgentOnline(new AgentService.AgentOnlineEvent(9L, "  "));
+        service.onAgentOnline(new AgentService.AgentOnlineEvent(9L, "other-tenant"));
+        service.onAgentOnline(new AgentService.AgentOnlineEvent(9L, TENANT));
+
+        verify(service, never()).assignQueuedSessions("  ");
+        verify(service).assignQueuedSessions("other-tenant");
+        verify(service).assignQueuedSessions(TENANT);
+    }
+
+    private ChatSession queued(Long id, String sessionId) {
+        ChatSession session = session(null, 2);
+        session.setId(id);
+        session.setSessionId(sessionId);
+        session.setTenantCode(TENANT);
+        return session;
     }
 
     private Agent agent(Long id, String account, String name, int status) {

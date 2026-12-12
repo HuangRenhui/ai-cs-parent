@@ -10,6 +10,8 @@ import com.ai.cs.common.util.JwtUtil;
 import com.ai.cs.common.util.ValidateUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -30,6 +32,9 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
 
     /** 密码加密器（BCrypt） */
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
+    /** 状态切换后通知会话服务补派排队会话，避免两个服务相互注入 */
+    @Autowired
+    private ApplicationEventPublisher eventPublisher;
 
     /**
      * 查询本租户坐席列表（按创建时间倒序），返回前抹除密码字段避免泄露
@@ -103,6 +108,9 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
             // 逻辑删除标记不允许经更新接口改写
             agent.setDelFlag(null);
             this.updateById(agent);
+        }
+        if (AgentStatusEnum.ONLINE.getCode().equals(agent.getAgentStatus())) {
+            eventPublisher.publishEvent(new AgentOnlineEvent(agent.getId(), agent.getTenantCode()));
         }
     }
 
@@ -179,8 +187,16 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
      */
     public void updateStatus(Long id, Integer status) {
         Agent agent = requireTenantAgent(id);
-        agent.setAgentStatus(status == null ? AgentStatusEnum.OFFLINE.getCode() : status);
+        Integer targetStatus = status == null ? AgentStatusEnum.OFFLINE.getCode() : status;
+        agent.setAgentStatus(targetStatus);
         this.updateById(agent);
+        if (AgentStatusEnum.ONLINE.getCode().equals(targetStatus)) {
+            eventPublisher.publishEvent(new AgentOnlineEvent(agent.getId(), agent.getTenantCode()));
+        }
+    }
+
+    /** 坐席切为在线后的通知：由会话服务补派同租户排队会话，避免两个服务互相注入 */
+    public record AgentOnlineEvent(Long agentId, String tenantCode) {
     }
 
     /**

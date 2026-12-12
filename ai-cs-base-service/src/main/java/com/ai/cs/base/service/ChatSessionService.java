@@ -23,6 +23,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -341,6 +342,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
 
     /** 转人工分配锁的 TTL（秒）：只覆盖一次「选人 + 条件更新」，避免异常时长期阻塞 */
     private static final long TRANSFER_LOCK_TTL_SECONDS = 5L;
+    /** 单次坐席上线最多补派的排队会话数，避免一次请求占用过长 */
+    private static final int QUEUE_BATCH_LIMIT = 20;
     /** 默认技能组：技能组路由尚未落地，统一挂在综合客服 */
     private static final String DEFAULT_SKILL_GROUP = "综合客服";
     /** 按 value 比对释放锁，防止锁超时后误删其他请求的锁 */
@@ -418,9 +421,89 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
     }
 
     /**
+     * 坐席切为在线后补派同租户的排队会话。
+     *
+     * <p>监听方不抛异常，避免补派失败回滚坐席状态；补派结果由日志与后续再次上线重试兜底。</p>
+     */
+    @EventListener
+    public void onAgentOnline(AgentService.AgentOnlineEvent event) {
+        if (event == null || !StringUtils.hasText(event.tenantCode())) {
+            return;
+        }
+        try {
+            assignQueuedSessions(event.tenantCode());
+        } catch (Exception e) {
+            log.warn("坐席上线补派失败 tenant={} agentId={}: {}", event.tenantCode(), event.agentId(), e.getMessage());
+        }
+    }
+
+    /**
+     * 把同租户排队中的人工会话按「在线且负载最少」补派给坐席。
+     *
+     * <p>排队态是 session_type=2、session_status=1 且 agent_id 为空；与转人工共用租户短锁，
+     * Redis 不可用时降级无锁并由条件更新兜底。单批最多处理 {@link #QUEUE_BATCH_LIMIT} 条。</p>
+     *
+     * @param tenant 租户编码
+     * @return 本批成功补派的会话数
+     */
+    public int assignQueuedSessions(String tenant) {
+        if (!StringUtils.hasText(tenant)) {
+            return 0;
+        }
+        String lockKey = RedisKeyConst.TRANSFER_ASSIGN_LOCK + tenant;
+        String lockValue = UUID.randomUUID().toString();
+        boolean locked = tryLock(lockKey, lockValue);
+        try {
+            List<ChatSession> queued = this.list(new LambdaQueryWrapper<ChatSession>()
+                    .eq(ChatSession::getTenantCode, tenant)
+                    .eq(ChatSession::getSessionType, 2)
+                    .eq(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode())
+                    .and(w -> w.isNull(ChatSession::getAgentId).or().eq(ChatSession::getAgentId, 0L))
+                    .orderByAsc(ChatSession::getId)
+                    .last("limit " + QUEUE_BATCH_LIMIT));
+            if (queued.isEmpty()) {
+                return 0;
+            }
+            // 本批已分派的负载单独累计，避免同一坐席被连续选中
+            Map<Long, Long> extraLoad = new HashMap<>();
+            int assigned = 0;
+            for (ChatSession waiting : queued) {
+                Long agentId = pickLeastBusyOnlineAgent(tenant, extraLoad);
+                if (agentId == null) {
+                    break;
+                }
+                int rows = this.getBaseMapper().update(null, new LambdaUpdateWrapper<ChatSession>()
+                        .eq(ChatSession::getId, waiting.getId())
+                        .eq(ChatSession::getTenantCode, tenant)
+                        .and(w -> w.isNull(ChatSession::getAgentId).or().eq(ChatSession::getAgentId, 0L))
+                        .set(ChatSession::getAgentId, agentId));
+                if (rows == 0) {
+                    continue;
+                }
+                extraLoad.merge(agentId, 1L, Long::sum);
+                assigned++;
+                fireWebhook("transfer_agent", getBySessionId(waiting.getSessionId()));
+            }
+            if (assigned > 0) {
+                log.info("坐席上线补派完成 tenant={} queued={} assigned={}", tenant, queued.size(), assigned);
+            }
+            return assigned;
+        } finally {
+            if (locked) {
+                unlock(lockKey, lockValue);
+            }
+        }
+    }
+
+    /**
      * 在当前租户的在线坐席里选「进行中人工会话数最少」的一位；数量相同时 ID 小的优先。
      */
     Long pickLeastBusyOnlineAgent(String tenant) {
+        return pickLeastBusyOnlineAgent(tenant, Collections.emptyMap());
+    }
+
+    /** 选人时可额外计入本批刚分派的负载，防止连续命中同一坐席 */
+    Long pickLeastBusyOnlineAgent(String tenant, Map<Long, Long> extraLoad) {
         List<Agent> online = agentService.list(new LambdaQueryWrapper<Agent>()
                 .eq(Agent::getTenantCode, tenant)
                 .eq(Agent::getAgentStatus, AgentStatusEnum.ONLINE.getCode())
@@ -440,7 +523,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         Long bestId = null;
         long bestLoad = Long.MAX_VALUE;
         for (Agent agent : online) {
-            long load = loadByAgent.getOrDefault(agent.getId(), 0L);
+            long load = loadByAgent.getOrDefault(agent.getId(), 0L)
+                    + extraLoad.getOrDefault(agent.getId(), 0L);
             if (load < bestLoad) {
                 bestLoad = load;
                 bestId = agent.getId();
