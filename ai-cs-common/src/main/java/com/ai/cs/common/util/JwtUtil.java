@@ -172,13 +172,13 @@ public class JwtUtil {
         claims.put(CLAIM_TENANT, tenantCode == null ? "" : tenantCode.trim());
         claims.put(CLAIM_ROLES, roles == null ? List.of() : roles);
         claims.put(CLAIM_PERMS, permissions == null ? List.of() : permissions);
-        return buildToken(userId, username, TYP_STAFF, staffExpireMs, claims);
+        return buildToken(userId, username, TYP_STAFF, staffExpireMs, claims, true);
     }
 
     /** 生成访客 token（绑定租户：下游据此隔离该访客的会话与知识检索范围） */
     public static String generateVisitorToken(Long userId, String username, String tenantCode) {
         return buildToken(userId, username, TYP_VISITOR, visitorExpireMs,
-                Map.of(CLAIM_TENANT, tenantCode == null ? "" : tenantCode.trim()));
+                Map.of(CLAIM_TENANT, tenantCode == null ? "" : tenantCode.trim()), true);
     }
 
     /**
@@ -187,6 +187,12 @@ public class JwtUtil {
      */
     private static String buildToken(Long userId, String username, String typ, long expireMs,
                                      Map<String, Object> extraClaims) {
+        return buildToken(userId, username, typ, expireMs, extraClaims, false);
+    }
+
+    /** allowAuthorizationClaims 仅由专用签发入口开启，防止通用 Map 入口覆盖身份与授权字段 */
+    private static String buildToken(Long userId, String username, String typ, long expireMs,
+                                     Map<String, Object> extraClaims, boolean allowAuthorizationClaims) {
         Date now = new Date();
         Date expiration = new Date(now.getTime() + expireMs);
         // userId 为空时写 0，避免 subject 为 null 触发 jjwt 异常
@@ -198,8 +204,11 @@ public class JwtUtil {
                 .expiration(expiration);
         if (extraClaims != null) {
             extraClaims.forEach((key, value) -> {
-                // 身份与授权类 claim 由本方法内部写入，extraClaims 一律不得覆盖，防止越权伪造
-                if (!"username".equals(key) && !"sub".equals(key) && !isReservedClaim(key)) {
+                // 仅专用签发入口可写 tenant/roles/perms；通用 Map 入口仍禁止覆盖身份与授权字段
+                boolean authorizationClaim = allowAuthorizationClaims
+                        && (CLAIM_TENANT.equals(key) || CLAIM_ROLES.equals(key) || CLAIM_PERMS.equals(key));
+                if (authorizationClaim
+                        || (!"username".equals(key) && !"sub".equals(key) && !isReservedClaim(key))) {
                     builder.claim(key, value);
                 }
             });

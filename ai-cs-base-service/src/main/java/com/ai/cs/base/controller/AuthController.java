@@ -44,7 +44,7 @@ public class AuthController {
         // 只把业务异常（账密错误/账号锁定）转 401；DB/Redis 等系统故障交由全局异常处理，
         // 避免「数据库不可用」被误报成「账号密码错误」而难以排障
         try {
-            LoginDTO.Result result = userService.login(dto.getUsername(), dto.getPassword());
+            LoginDTO.Result result = userService.login(dto.getUsername(), dto.getPassword(), dto.getTenantCode());
             return Result.success(result);
         } catch (BusinessException e) {
             return Result.fail(401, e.getMessage());
@@ -84,6 +84,7 @@ public class AuthController {
         Map<String, Object> info = new java.util.HashMap<>();
         info.put("id", user.getId());
         info.put("username", user.getUsername());
+        info.put("tenantCode", user.getTenantCode());
         info.put("realName", user.getRealName());
         info.put("email", user.getEmail());
         info.put("avatar", user.getAvatar());

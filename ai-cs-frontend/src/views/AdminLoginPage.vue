@@ -25,6 +25,9 @@
           </template>
         </el-input>
       </el-form-item>
+      <el-form-item prop="tenantCode">
+        <el-input v-model="loginForm.tenantCode" placeholder="租户编码（默认 default）" size="large" />
+      </el-form-item>
       <el-form-item prop="password">
         <el-input
           v-model="loginForm.password"
@@ -107,16 +110,19 @@ const isMock = isMockEnabled()
 
 const loginForm = reactive({
   username: isMock ? 'admin' : '',
+  tenantCode: 'default',
   password: isMock ? 'password' : ''
 })
 
 const rules = {
   username: [{ required: true, message: '请输入管理员账号', trigger: 'blur' }],
+  tenantCode: [{ required: true, message: '请输入租户编码', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }
 
 const fill = (username) => {
   loginForm.username = username
+  loginForm.tenantCode = 'default'
   loginForm.password = 'password'
 }
 
@@ -135,6 +141,7 @@ const onCaptchaSuccess = async () => {
   try {
     const res = await login({
       username: loginForm.username,
+      tenantCode: loginForm.tenantCode,
       password: loginForm.password,
       loginType: LOGIN_TYPE_ADMIN
     }, { silent: true })

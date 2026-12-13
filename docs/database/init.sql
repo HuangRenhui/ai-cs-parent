@@ -403,6 +403,7 @@ CREATE TABLE `cs_scene_config` (
 CREATE TABLE `cs_user` (
     `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '用户ID',
     `username` VARCHAR(50) NOT NULL COMMENT '用户名',
+    `tenant_code` VARCHAR(64) NOT NULL DEFAULT 'default' COMMENT '租户编码，管理员登录时按令牌校验',
     `password` VARCHAR(200) NOT NULL COMMENT '密码(BCrypt加密)',
     `real_name` VARCHAR(50) DEFAULT NULL COMMENT '真实姓名',
     `email` VARCHAR(100) DEFAULT NULL COMMENT '邮箱',
@@ -417,6 +418,7 @@ CREATE TABLE `cs_user` (
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_username` (`username`),
+    KEY `idx_tenant_code` (`tenant_code`),
     KEY `idx_email` (`email`),
     KEY `idx_phone` (`phone`),
     KEY `idx_status` (`status`),

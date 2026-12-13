@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -45,7 +46,7 @@ public class UserService extends ServiceImpl<UserMapper, User> {
     /**
      * 用户登录：先查锁定 → 校验账号状态与密码 → 成功清失败计数，失败累加并可能锁定。
      */
-    public LoginDTO.Result login(String username, String password) {
+    public LoginDTO.Result login(String username, String password, String requestTenant) {
         // 第 1 步：锁定检查。放在查库之前，锁定期内不做任何数据库/密码计算，避免被刷接口
         assertNotLocked(username);
 
@@ -65,19 +66,33 @@ public class UserService extends ServiceImpl<UserMapper, User> {
             throw new BusinessException("用户名或密码错误");
         }
 
-        clearFail(username);
-
         // 获取角色和权限
         List<String> roles = baseMapper.selectRolesByUserId(user.getId());
         List<String> permissions = baseMapper.selectPermissionsByUserId(user.getId());
         assertAdminEntrance(username, roles);
+
+        // 超管是平台级账号，保留全局视角且不绑定租户；其他管理员必须带匹配的租户编码
+        boolean superAdmin = SuperAdminAccess.isSuperAdmin(username, roles);
+        String userTenant = StringUtils.hasText(user.getTenantCode()) ? user.getTenantCode().trim() : "default";
+        String tokenTenant;
+        if (superAdmin) {
+            tokenTenant = null;
+        } else {
+            if (!StringUtils.hasText(requestTenant) || !userTenant.equalsIgnoreCase(requestTenant.trim())) {
+                recordFail(username);
+                throw new BusinessException("用户不存在或已被禁用");
+            }
+            tokenTenant = userTenant;
+        }
+        clearFail(username);
+
         // 超管兜底：菜单表（cs_menu.perms）可能还没配权限点，给通配权限 *:*:*，
         // 否则启用接口级权限校验（@RequirePermission）后超管自己也会被 403 挡住
         permissions = withSuperPermission(username, roles, permissions);
 
         // 生成Token：角色/权限随令牌下发，下游服务无需回查库；
-        // 管理员是「平台级账号」（可跨租户运营），tenant 传 null 表示不绑定租户
-        String token = JwtUtil.generateToken(user.getId(), user.getUsername(), null, roles, permissions);
+        // 超管 tenant=null 保持全量视角，其他管理员按租户收口
+        String token = JwtUtil.generateToken(user.getId(), user.getUsername(), tokenTenant, roles, permissions);
 
         // 更新最后登录时间
         user.setLastLoginTime(LocalDateTime.now());
@@ -90,6 +105,7 @@ public class UserService extends ServiceImpl<UserMapper, User> {
         result.setRoles(roles);
         result.setPermissions(permissions);
         result.setLoginType("admin");
+        result.setTenantCode(superAdmin ? null : userTenant);
         return result;
     }
 
@@ -225,6 +241,10 @@ public class UserService extends ServiceImpl<UserMapper, User> {
             throw new BusinessException(400, "密码不能为空");
         }
         user.setPassword(encodePlainPassword(user.getPassword()));
+        // 新用户未指定租户时落到 default，避免 NOT NULL 列写入失败
+        if (!StringUtils.hasText(user.getTenantCode())) {
+            user.setTenantCode("default");
+        }
         return this.save(user);
     }
 

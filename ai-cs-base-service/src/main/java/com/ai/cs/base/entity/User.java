@@ -20,6 +20,8 @@ public class User extends BaseEntity {
     private Long id;
     /** 登录用户名 */
     private String username;
+    /** 租户编码：管理员登录时按令牌校验；超管保留平台全量视角 */
+    private String tenantCode;
     /** 登录密码（BCrypt密文） */
     private String password;
     /** 真实姓名 */
