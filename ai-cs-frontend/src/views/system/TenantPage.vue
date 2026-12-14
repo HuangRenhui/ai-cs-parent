@@ -1,6 +1,5 @@
 <template>
   <div class="page-card">
-    <StubBanner />
     <p class="hint">开通租户、配置套餐与到期时间，控制租户启停。</p>
     <!-- 顶栏切片已标明本页，不再重复「多租户管理」标题 -->
     <div class="page-toolbar is-actions-only">
@@ -72,14 +71,13 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { listTenants, saveTenant, updateTenant, updateTenantStatus, deleteTenant } from '../../api'
+import { pageTenants, saveTenant, updateTenant, updateTenantStatus, deleteTenant } from '../../api'
 import TablePager from '../../components/TablePager.vue'
 import TbBtn from '../../components/TbBtn.vue'
 import TblAct from '../../components/TblAct.vue'
 import TypeTag from '../../components/TypeTag.vue'
-import { useClientPager } from '../../composables/useClientPager'
 
 const PLAN_TEXT = { BASIC: '基础版', PRO: '专业版', ENTERPRISE: '企业版', TRIAL: '试用版' }
 const PLAN_OPTIONS = [
@@ -89,8 +87,10 @@ const PLAN_OPTIONS = [
   { value: 'TRIAL', label: '试用版' }
 ]
 
-const list = ref([])
-const { page, size, total, records } = useClientPager(list)
+const records = ref([])
+const page = ref(1)
+const size = ref(10)
+const total = ref(0)
 const loading = ref(false)
 const keyword = ref('')
 const visible = ref(false)
@@ -107,10 +107,12 @@ const onSelect = (rows) => {
 const load = async () => {
   loading.value = true
   try {
-    const res = await listTenants(keyword.value)
-    list.value = res.data || []
+    const res = await pageTenants({ pageNum: page.value, pageSize: size.value, keyword: keyword.value })
+    records.value = res.data?.records || []
+    total.value = res.data?.total || 0
   } catch {
-    list.value = []
+    records.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
@@ -178,6 +180,8 @@ const batchRemove = async () => {
     batchRemoving.value = false
   }
 }
+
+watch([page, size], () => load())
 
 onMounted(load)
 </script>

@@ -1,7 +1,6 @@
 <template>
   <div class="page-card">
-    <StubBanner />
-    <p class="hint">按业务线划分技能组，并配置坐席可见的数据范围。</p>
+    <p class="hint">按业务线划分技能组、绑定坐席，并配置坐席可见的数据范围。</p>
     <!-- 顶栏切片已标明本页，不再重复「技能组与数据权限」标题 -->
     <div class="page-toolbar is-actions-only">
       <div class="toolbar-actions">
@@ -50,6 +49,11 @@
             <el-option v-for="s in scopes" :key="s.code" :label="s.name" :value="s.code" />
           </el-select>
         </el-form-item>
+        <el-form-item label="成员坐席">
+          <el-select v-model="form.agentIds" multiple filterable style="width: 100%" placeholder="选择属于本组的坐席">
+            <el-option v-for="a in agentOptions" :key="a.id" :label="a.agentName || a.agentAccount" :value="a.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="状态">
           <el-switch v-model="form.status" :active-value="1" :inactive-value="0" />
         </el-form-item>
@@ -63,26 +67,28 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { listSkillGroups, listDataScopes, saveSkillGroup, updateSkillGroup, deleteSkillGroup } from '../../api'
+import { listAgents, listDataScopes, pageSkillGroups, saveSkillGroup, updateSkillGroup, deleteSkillGroup } from '../../api'
 import TablePager from '../../components/TablePager.vue'
 import TbBtn from '../../components/TbBtn.vue'
 import TblAct from '../../components/TblAct.vue'
 import TypeTag from '../../components/TypeTag.vue'
-import { useClientPager } from '../../composables/useClientPager'
 
 const SCOPE_TEXT = { ALL: '全部数据', TENANT: '本租户数据', GROUP: '本技能组数据', SELF: '仅本人数据' }
 
-const list = ref([])
-const { page, size, total, records } = useClientPager(list)
+const records = ref([])
+const page = ref(1)
+const size = ref(10)
+const total = ref(0)
 const loading = ref(false)
 const visible = ref(false)
 const saving = ref(false)
 const scopes = ref([])
+const agentOptions = ref([])
 const selectedRows = ref([])
 const batchRemoving = ref(false)
-const empty = () => ({ id: null, groupCode: '', groupName: '', skillDesc: '', dataScope: 'GROUP', status: 1 })
+const empty = () => ({ id: null, groupCode: '', groupName: '', skillDesc: '', dataScope: 'GROUP', status: 1, agentIds: [] })
 const form = reactive(empty())
 
 const onSelect = (rows) => {
@@ -92,10 +98,12 @@ const onSelect = (rows) => {
 const load = async () => {
   loading.value = true
   try {
-    const res = await listSkillGroups()
-    list.value = res.data || []
+    const res = await pageSkillGroups({ pageNum: page.value, pageSize: size.value })
+    records.value = res.data?.records || []
+    total.value = res.data?.total || 0
   } catch {
-    list.value = []
+    records.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
@@ -106,6 +114,14 @@ const loadScopes = async () => {
     scopes.value = res.data || []
   } catch {
     scopes.value = []
+  }
+}
+const loadAgents = async () => {
+  try {
+    const res = await listAgents()
+    agentOptions.value = res.data || []
+  } catch {
+    agentOptions.value = []
   }
 }
 const open = (row) => {
@@ -167,8 +183,11 @@ const batchRemove = async () => {
   }
 }
 
+watch([page, size], () => load())
+
 onMounted(() => {
   load()
   loadScopes()
+  loadAgents()
 })
 </script>

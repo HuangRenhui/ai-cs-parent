@@ -223,9 +223,9 @@ function handle(method, url, data) {
       // ===== 管理台：技能组 =====
       if (path === '/system/skill-group/list') {
         resolve(ok([
-          { id: 1, groupCode: 'GROUP_AFTER_SALE', groupName: '售后组', skillDesc: '售后 / 退款 / 物流', agentCount: 3, status: 1, dataScope: 'GROUP' },
-          { id: 2, groupCode: 'GROUP_PRESALE', groupName: '售前咨询组', skillDesc: '商品 / 下单 / 优惠', agentCount: 2, status: 1, dataScope: 'GROUP' },
-          { id: 3, groupCode: 'GROUP_FINANCE', groupName: '金融专席', skillDesc: '查账 / 挂失 / 分期', agentCount: 2, status: 0, dataScope: 'TENANT' }
+          { id: 1, tenantCode: 'default', groupCode: 'DEFAULT_GROUP', groupName: '综合客服', skillDesc: '通用接待', agentCount: 3, status: 1, dataScope: 'GROUP', agentIds: [] },
+          { id: 2, tenantCode: 'default', groupCode: 'GROUP_AFTER_SALE', groupName: '售后组', skillDesc: '售后 / 退款 / 物流', agentCount: 3, status: 1, dataScope: 'GROUP', agentIds: [] },
+          { id: 3, tenantCode: 'default', groupCode: 'GROUP_PRESALE', groupName: '售前咨询组', skillDesc: '商品 / 下单 / 优惠', agentCount: 2, status: 1, dataScope: 'GROUP', agentIds: [] }
         ]))
         return
       }

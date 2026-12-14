@@ -5,7 +5,7 @@
       :closable="false"
       show-icon
       title="部分操作仍为演示"
-      description="排队列表与监控指标来自服务端；手动分配、转接与移出仍为演示操作，不写入数据。"
+      description="排队列表、监控与转接来自服务端；手动分配、咨询与移出仍为演示操作，不写入数据。"
       style="margin-bottom: 12px"
     />
     <div class="page-toolbar">
@@ -73,12 +73,12 @@
     </el-dialog>
 
     <el-dialog title="转接会话" v-model="transferVisible" width="420px">
-      <p class="dialog-lead">可转给其他技能组重新排队，或直接指定坐席接手。</p>
+      <p class="dialog-lead">指定属于目标技能组的坐席接手；转接后会话归属该技能组。</p>
       <el-form label-width="90px">
         <el-form-item label="会话号">{{ transferRow.sessionId }}</el-form-item>
         <el-form-item label="目标技能组">
           <el-select v-model="transferSkillGroup" placeholder="按技能组重新排队" clearable style="width: 100%">
-            <el-option v-for="g in skillGroups" :key="g.groupCode" :label="g.groupName" :value="g.groupName" />
+            <el-option v-for="g in skillGroups" :key="g.groupCode" :label="g.groupName" :value="g.groupCode" />
           </el-select>
         </el-form-item>
         <el-form-item label="目标坐席">
@@ -172,18 +172,20 @@ const assign = async () => {
 /** 打开转接弹窗：默认带上原期望技能组，坐席留空表示按技能组排队 */
 const openTransfer = (row) => {
   transferRow.value = row
-  transferSkillGroup.value = row.skillGroup || ''
+  transferSkillGroup.value = row.skillGroupCode
+    || skillGroups.value.find((g) => g.groupName === row.skillGroup)?.groupCode
+    || ''
   transferAgentId.value = null
   transferVisible.value = true
 }
 const submitTransfer = async () => {
-  if (!transferSkillGroup.value && !transferAgentId.value) {
-    ElMessage.warning('请选择目标技能组或坐席')
+  if (!transferSkillGroup.value || !transferAgentId.value) {
+    ElMessage.warning('请选择目标技能组与坐席')
     return
   }
   transferring.value = true
   try {
-    await transferQueueSession(transferRow.value.sessionId, transferSkillGroup.value || null, transferAgentId.value || null)
+    await transferQueueSession(transferRow.value.sessionId, transferSkillGroup.value, transferAgentId.value)
     ElMessage.success('已转接')
     transferVisible.value = false
     load()

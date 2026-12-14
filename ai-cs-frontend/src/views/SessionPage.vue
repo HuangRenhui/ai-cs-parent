@@ -81,6 +81,12 @@
     >
       <div class="detail-toolbar">
         <el-tag v-if="currentSession?.sessionType === 2 && currentAgentLabel" type="success" effect="light">{{ currentAgentLabel }}</el-tag>
+        <el-select
+          v-if="currentSession && currentSession.sessionStatus === 1 && currentSession.sessionType !== 2"
+          v-model="transferGroupCode" size="small" clearable placeholder="默认技能组" style="width: 140px"
+        >
+          <el-option v-for="g in skillGroups" :key="g.groupCode" :label="g.groupName" :value="g.groupCode" />
+        </el-select>
         <el-button v-if="currentSession && currentSession.sessionStatus === 1 && currentSession.sessionType !== 2" type="warning" plain round @click="transferCurrent">转人工</el-button>
         <el-button v-if="currentSession && currentSession.sessionStatus === 1" type="danger" plain round @click="closeCurrent">结束</el-button>
       </div>
@@ -99,7 +105,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { endSession, listAgents, listCustomers, listSessionMessages, pageSessions, transferSession } from '../api'
+import { endSession, listAgents, listCustomers, listSessionMessages, listSkillGroups, pageSessions, transferSession } from '../api'
 import TablePager from '../components/TablePager.vue'
 
 const sessions = ref([])
@@ -115,6 +121,8 @@ const typeFilter = ref()
 const timeRange = ref(null)
 const agents = ref([])
 const customers = ref([])
+const skillGroups = ref([])
+const transferGroupCode = ref('')
 const lastTransferAgent = ref(null)
 
 const currentAgentLabel = computed(() => {
@@ -231,7 +239,7 @@ const openSession = async (row) => {
 
 const transferCurrent = async () => {
   try {
-    const res = await transferSession(currentSession.value.sessionId)
+    const res = await transferSession(currentSession.value.sessionId, transferGroupCode.value || undefined)
     const agent = res.data
     lastTransferAgent.value = agent
     const tip = agent?.agentName
@@ -262,12 +270,14 @@ const closeCurrent = async () => {
 onMounted(async () => {
   loadSessions()
   try {
-    const [aRes, cRes] = await Promise.all([listAgents(), listCustomers()])
+    const [aRes, cRes, gRes] = await Promise.all([listAgents(), listCustomers(), listSkillGroups()])
     agents.value = aRes.data || []
     customers.value = Array.isArray(cRes.data) ? cRes.data : (cRes.data?.records || [])
+    skillGroups.value = gRes.data || []
   } catch {
     agents.value = []
     customers.value = []
+    skillGroups.value = []
   }
 })
 </script>

@@ -19,6 +19,9 @@
       </el-table-column>
       <el-table-column prop="agentAccount" label="账号" min-width="120" show-overflow-tooltip />
       <el-table-column prop="agentName" label="姓名" min-width="110" show-overflow-tooltip />
+      <el-table-column label="技能组" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">{{ groupNames(row) }}</template>
+      </el-table-column>
       <el-table-column label="状态" min-width="80">
         <template #default="{ row }">
           <el-tag :type="statusType(row.agentStatus)">{{ statusLabel(row.agentStatus) }}</el-tag>
@@ -59,6 +62,11 @@
         <el-form-item label="密码" prop="agentPwd">
           <el-input v-model="form.agentPwd" type="password" maxlength="32" placeholder="6-32 位，需含字母和数字；编辑可留空" show-password />
         </el-form-item>
+        <el-form-item label="技能组">
+          <el-select v-model="form.skillGroupIds" multiple filterable style="width: 100%" placeholder="选择承接的技能组">
+            <el-option v-for="g in groupOptions" :key="g.id" :label="g.groupName" :value="g.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="状态">
           <!-- 三态等分居中，避免下拉贴左、与全宽输入不成套 -->
           <el-radio-group v-model="form.agentStatus">
@@ -79,7 +87,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { deleteAgent, listAgents, saveAgent, updateAgent, updateAgentStatus } from '../api'
+import { deleteAgent, listAgents, listSkillGroups, saveAgent, updateAgent, updateAgentStatus } from '../api'
 import { rules } from '../utils/validate'
 import { useClientPager } from '../composables/useClientPager'
 import TablePager from '../components/TablePager.vue'
@@ -92,7 +100,13 @@ const loading = ref(false)
 const visible = ref(false)
 const saving = ref(false)
 const formRef = ref()
-const form = reactive({ id: null, agentAccount: '', agentName: '', agentPwd: '', agentStatus: 1 })
+const form = reactive({ id: null, agentAccount: '', agentName: '', agentPwd: '', agentStatus: 1, skillGroupIds: [] })
+const groupOptions = ref([])
+const groupNames = (row) => {
+  const ids = row?.skillGroupIds || []
+  if (!ids.length) return '未分组'
+  return ids.map((id) => groupOptions.value.find((g) => g.id === id)?.groupName || `组${id}`).join('、')
+}
 const selectedRows = ref([])
 const exportVisible = ref(false)
 const batchRemoving = ref(false)
@@ -131,8 +145,17 @@ const loadAgents = async () => {
   }
 }
 
+const loadGroups = async () => {
+  try {
+    const res = await listSkillGroups()
+    groupOptions.value = res.data || []
+  } catch {
+    groupOptions.value = []
+  }
+}
+
 const openDialog = (row) => {
-  Object.assign(form, row || { id: null, agentAccount: '', agentName: '', agentPwd: '', agentStatus: 1 })
+  Object.assign(form, { id: null, agentAccount: '', agentName: '', agentPwd: '', agentStatus: 1, skillGroupIds: [] }, row || {})
   if (!row) form.agentPwd = 'Agent123'
   else form.agentPwd = ''
   visible.value = true
@@ -214,7 +237,10 @@ const doExport = async ({ scope, keys }) => {
   ElMessage.success(`已导出 ${list.length} 条`)
 }
 
-onMounted(loadAgents)
+onMounted(() => {
+  loadAgents()
+  loadGroups()
+})
 </script>
 
 <style scoped>

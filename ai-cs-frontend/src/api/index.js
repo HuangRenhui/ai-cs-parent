@@ -66,7 +66,8 @@ export const ensureSession = (data) => request.post('/session/ensure', data)
 export const saveSessionMessage = (data) => request.post('/session/message', data)
 export const listSessionMessages = (sessionId) => request.get(`/session/${sessionId}/messages`)
 export const endSession = (sessionId) => request.put(`/session/${sessionId}/end`)
-export const transferSession = (sessionId) => request.put(`/session/${sessionId}/transfer`)
+export const transferSession = (sessionId, skillGroupCode) =>
+  request.put(`/session/${sessionId}/transfer`, null, { params: { skillGroupCode } })
 
 export const listAgents = () => request.get('/agent/list')
 export const saveAgent = (data) => request.post('/agent/save', data)
@@ -252,6 +253,7 @@ export const deleteTenant = (id) => request.delete(`/system/tenant/delete/${id}`
 
 // ===== 技能组与数据权限（base-service /system/skill-group）=====
 export const listSkillGroups = () => request.get('/system/skill-group/list')
+export const pageSkillGroups = (params) => request.get('/system/skill-group/page', { params })
 export const listDataScopes = () => request.get('/system/skill-group/data-scopes')
 export const saveSkillGroup = (data) => request.post('/system/skill-group/save', data)
 export const updateSkillGroup = (data) => request.put('/system/skill-group/update', data)

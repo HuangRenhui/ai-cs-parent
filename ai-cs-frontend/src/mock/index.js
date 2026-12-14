@@ -126,14 +126,14 @@ const db = {
     { id: 4, tenantCode: 'retail', tenantName: '新零售试点', planCode: 'TRIAL', status: 0, createTime: '2026-09-08 16:30:00', expireTime: '2026-09-30 23:59:59' }
   ],
   skillGroups: [
-    { id: 1, groupCode: 'GROUP_AFTER_SALE', groupName: '售后组', skillDesc: '售后 / 退款 / 物流', agentCount: 3, status: 1, dataScope: 'GROUP' },
-    { id: 2, groupCode: 'GROUP_PRESALE', groupName: '售前咨询组', skillDesc: '商品 / 下单 / 优惠', agentCount: 2, status: 1, dataScope: 'GROUP' },
-    { id: 3, groupCode: 'GROUP_FINANCE', groupName: '金融专席', skillDesc: '查账 / 挂失 / 分期', agentCount: 2, status: 0, dataScope: 'TENANT' }
+    { id: 1, tenantCode: 'default', groupCode: 'DEFAULT_GROUP', groupName: '综合客服', skillDesc: '通用接待', agentCount: 3, status: 1, dataScope: 'GROUP', agentIds: [] },
+    { id: 2, tenantCode: 'default', groupCode: 'GROUP_AFTER_SALE', groupName: '售后组', skillDesc: '售后 / 退款 / 物流', agentCount: 3, status: 1, dataScope: 'GROUP', agentIds: [] },
+    { id: 3, tenantCode: 'default', groupCode: 'GROUP_PRESALE', groupName: '售前咨询组', skillDesc: '商品 / 下单 / 优惠', agentCount: 2, status: 1, dataScope: 'GROUP', agentIds: [] }
   ],
   queue: [
-    { sessionId: 'sess_demo_2001', customerName: '测试用户1', lastMessage: '退款未到账', skillGroup: '售后组', waitSeconds: 42, priority: 1, enqueueTime: '2026-09-11 10:01:00' },
-    { sessionId: 'sess_demo_2002', customerName: '小王', lastMessage: '物流到哪了', skillGroup: '售后组', waitSeconds: 96, priority: 2, enqueueTime: '2026-09-11 10:00:10' },
-    { sessionId: 'sess_demo_2003', customerName: '物流咨询客', lastMessage: '要开发票', skillGroup: '售前咨询组', waitSeconds: 15, priority: 1, enqueueTime: '2026-09-11 10:02:30' }
+    { sessionId: 'sess_demo_2001', customerName: '测试用户1', lastMessage: '退款未到账', skillGroupCode: 'GROUP_AFTER_SALE', skillGroup: '售后组', waitSeconds: 42, priority: 1, enqueueTime: '2026-09-11 10:01:00' },
+    { sessionId: 'sess_demo_2002', customerName: '小王', lastMessage: '物流到哪了', skillGroupCode: 'GROUP_AFTER_SALE', skillGroup: '售后组', waitSeconds: 96, priority: 2, enqueueTime: '2026-09-11 10:00:10' },
+    { sessionId: 'sess_demo_2003', customerName: '物流咨询客', lastMessage: '要开发票', skillGroupCode: 'GROUP_PRESALE', skillGroup: '售前咨询组', waitSeconds: 15, priority: 1, enqueueTime: '2026-09-11 10:02:30' }
   ],
   woFields: [
     { id: 1, fieldKey: 'orderNo', fieldName: '关联订单号', fieldType: 'text', required: 1, status: 1, sortNum: 10 },
