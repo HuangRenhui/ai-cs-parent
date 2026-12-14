@@ -179,3 +179,138 @@ DEALLOCATE PREPARE stmt;
 
 -- 5) 校验示例
 -- SELECT `tenant_code`, COUNT(*) AS cnt FROM `cs_user` GROUP BY `tenant_code`;
+
+-- ============================================================
+-- 2026-12-12 技能组路由底座
+-- 内容：新增 cs_skill_group / cs_agent_skill_group / cs_tenant，
+--       cs_chat_session 加 skill_group_code，存量会话归入 DEFAULT_GROUP
+-- ============================================================
+
+-- 1) 技能组表
+SET @sql := IF(
+    (SELECT COUNT(*) FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'cs_skill_group') = 0,
+    'CREATE TABLE `cs_skill_group` (
+        `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT ''技能组ID'',
+        `tenant_code` VARCHAR(64) NOT NULL DEFAULT ''default'' COMMENT ''租户编码'',
+        `group_code` VARCHAR(64) NOT NULL COMMENT ''技能组编码（租户内唯一）'',
+        `group_name` VARCHAR(100) NOT NULL COMMENT ''技能组名称'',
+        `skill_desc` VARCHAR(500) DEFAULT NULL COMMENT ''技能描述'',
+        `data_scope` VARCHAR(20) NOT NULL DEFAULT ''GROUP'' COMMENT ''数据范围: ALL/TENANT/GROUP/SELF'',
+        `status` TINYINT DEFAULT 1 COMMENT ''状态: 0-停用 1-启用'',
+        `del_flag` TINYINT DEFAULT 0 COMMENT ''删除标记: 0-未删除, 1-已删除'',
+        `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT ''创建时间'',
+        `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT ''更新时间'',
+        PRIMARY KEY (`id`),
+        UNIQUE KEY `uk_tenant_group_code` (`tenant_code`, `group_code`),
+        KEY `idx_group_tenant_status` (`tenant_code`, `status`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT=''技能组表''',
+    'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 2) 坐席-技能组关联表
+SET @sql := IF(
+    (SELECT COUNT(*) FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'cs_agent_skill_group') = 0,
+    'CREATE TABLE `cs_agent_skill_group` (
+        `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT ''关联ID'',
+        `tenant_code` VARCHAR(64) NOT NULL DEFAULT ''default'' COMMENT ''租户编码'',
+        `agent_id` BIGINT NOT NULL COMMENT ''坐席ID'',
+        `group_id` BIGINT NOT NULL COMMENT ''技能组ID'',
+        `del_flag` TINYINT DEFAULT 0 COMMENT ''删除标记: 0-未删除, 1-已删除'',
+        `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT ''创建时间'',
+        `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT ''更新时间'',
+        PRIMARY KEY (`id`),
+        UNIQUE KEY `uk_agent_group` (`tenant_code`, `agent_id`, `group_id`),
+        KEY `idx_group_id` (`group_id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT=''坐席-技能组关联表''',
+    'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 3) 租户表
+SET @sql := IF(
+    (SELECT COUNT(*) FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'cs_tenant') = 0,
+    'CREATE TABLE `cs_tenant` (
+        `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT ''租户ID'',
+        `tenant_code` VARCHAR(64) NOT NULL COMMENT ''租户编码'',
+        `tenant_name` VARCHAR(100) NOT NULL COMMENT ''租户名称'',
+        `plan_code` VARCHAR(32) DEFAULT ''BASIC'' COMMENT ''套餐编码'',
+        `status` TINYINT DEFAULT 1 COMMENT ''状态: 0-停用 1-启用'',
+        `expire_time` DATETIME DEFAULT NULL COMMENT ''到期时间'',
+        `del_flag` TINYINT DEFAULT 0 COMMENT ''删除标记: 0-未删除, 1-已删除'',
+        `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT ''创建时间'',
+        `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT ''更新时间'',
+        PRIMARY KEY (`id`),
+        UNIQUE KEY `uk_tenant_code` (`tenant_code`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT=''租户信息表''',
+    'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 4) 会话技能组列
+SET @sql := IF(
+    (SELECT COUNT(*) FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'cs_chat_session' AND COLUMN_NAME = 'skill_group_code') = 0,
+    'ALTER TABLE `cs_chat_session` ADD COLUMN `skill_group_code` VARCHAR(64) NOT NULL DEFAULT ''DEFAULT_GROUP'' COMMENT ''转人工路由的技能组编码'' AFTER `agent_id`',
+    'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+UPDATE `cs_chat_session` SET `skill_group_code` = 'DEFAULT_GROUP'
+ WHERE `skill_group_code` IS NULL OR `skill_group_code` = '';
+
+-- 5) 路由索引
+SET @sql := IF(
+    (SELECT COUNT(*) FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'cs_chat_session' AND INDEX_NAME = 'idx_tenant_group') = 0,
+    'ALTER TABLE `cs_chat_session` ADD KEY `idx_tenant_group` (`tenant_code`, `skill_group_code`)',
+    'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 6) 兜底组与租户名录（重复执行不产生重复行）
+INSERT INTO `cs_skill_group` (`tenant_code`, `group_code`, `group_name`, `skill_desc`, `data_scope`, `status`, `del_flag`)
+SELECT 'default', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_skill_group` WHERE tenant_code = 'default' AND group_code = 'DEFAULT_GROUP');
+INSERT INTO `cs_skill_group` (`tenant_code`, `group_code`, `group_name`, `skill_desc`, `data_scope`, `status`, `del_flag`)
+SELECT 'ecommerce', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_skill_group` WHERE tenant_code = 'ecommerce' AND group_code = 'DEFAULT_GROUP');
+INSERT INTO `cs_skill_group` (`tenant_code`, `group_code`, `group_name`, `skill_desc`, `data_scope`, `status`, `del_flag`)
+SELECT 'finance', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_skill_group` WHERE tenant_code = 'finance' AND group_code = 'DEFAULT_GROUP');
+INSERT INTO `cs_skill_group` (`tenant_code`, `group_code`, `group_name`, `skill_desc`, `data_scope`, `status`, `del_flag`)
+SELECT 'retail', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_skill_group` WHERE tenant_code = 'retail' AND group_code = 'DEFAULT_GROUP');
+
+INSERT INTO `cs_tenant` (`tenant_code`, `tenant_name`, `plan_code`, `status`, `expire_time`, `del_flag`)
+SELECT 'default', '默认租户', 'BASIC', 1, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_tenant` WHERE tenant_code = 'default');
+INSERT INTO `cs_tenant` (`tenant_code`, `tenant_name`, `plan_code`, `status`, `expire_time`, `del_flag`)
+SELECT 'ecommerce', '电商旗舰店', 'PRO', 1, '2027-08-15 23:59:59', 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_tenant` WHERE tenant_code = 'ecommerce');
+INSERT INTO `cs_tenant` (`tenant_code`, `tenant_name`, `plan_code`, `status`, `expire_time`, `del_flag`)
+SELECT 'finance', '金融事业部', 'ENTERPRISE', 1, '2027-09-01 23:59:59', 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_tenant` WHERE tenant_code = 'finance');
+INSERT INTO `cs_tenant` (`tenant_code`, `tenant_name`, `plan_code`, `status`, `expire_time`, `del_flag`)
+SELECT 'retail', '新零售试点', 'TRIAL', 0, '2026-09-30 23:59:59', 0
+WHERE NOT EXISTS (SELECT 1 FROM `cs_tenant` WHERE tenant_code = 'retail');
+
+-- 7) 存量坐席绑定兜底组，避免升级后无人可派
+INSERT INTO `cs_agent_skill_group` (`tenant_code`, `agent_id`, `group_id`, `del_flag`)
+SELECT a.tenant_code, a.id, g.id, 0
+  FROM `cs_agent` a
+  JOIN `cs_skill_group` g ON g.tenant_code = a.tenant_code AND g.group_code = 'DEFAULT_GROUP'
+ WHERE a.del_flag = 0
+   AND NOT EXISTS (SELECT 1 FROM `cs_agent_skill_group` x
+                    WHERE x.tenant_code = a.tenant_code AND x.agent_id = a.id AND x.del_flag = 0);
+
+-- 8) 校验示例
+-- SELECT g.group_code, COUNT(*) AS agents FROM cs_agent_skill_group s JOIN cs_skill_group g ON g.id = s.group_id GROUP BY g.group_code;

@@ -88,6 +88,49 @@ CREATE TABLE `cs_agent` (
     KEY `idx_del_flag` (`del_flag`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='坐席信息表';
 
+CREATE TABLE `cs_skill_group` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '技能组ID',
+    `tenant_code` VARCHAR(64) NOT NULL DEFAULT 'default' COMMENT '租户编码',
+    `group_code` VARCHAR(64) NOT NULL COMMENT '技能组编码（租户内唯一）',
+    `group_name` VARCHAR(100) NOT NULL COMMENT '技能组名称',
+    `skill_desc` VARCHAR(500) DEFAULT NULL COMMENT '技能描述',
+    `data_scope` VARCHAR(20) NOT NULL DEFAULT 'GROUP' COMMENT '数据范围: ALL/TENANT/GROUP/SELF',
+    `status` TINYINT DEFAULT 1 COMMENT '状态: 0-停用 1-启用',
+    `del_flag` TINYINT DEFAULT 0 COMMENT '删除标记: 0-未删除, 1-已删除',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_tenant_group_code` (`tenant_code`, `group_code`),
+    KEY `idx_group_tenant_status` (`tenant_code`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='技能组表';
+
+CREATE TABLE `cs_agent_skill_group` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '关联ID',
+    `tenant_code` VARCHAR(64) NOT NULL DEFAULT 'default' COMMENT '租户编码',
+    `agent_id` BIGINT NOT NULL COMMENT '坐席ID',
+    `group_id` BIGINT NOT NULL COMMENT '技能组ID',
+    `del_flag` TINYINT DEFAULT 0 COMMENT '删除标记: 0-未删除, 1-已删除',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_agent_group` (`tenant_code`, `agent_id`, `group_id`),
+    KEY `idx_group_id` (`group_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='坐席-技能组关联表';
+
+CREATE TABLE `cs_tenant` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '租户ID',
+    `tenant_code` VARCHAR(64) NOT NULL COMMENT '租户编码',
+    `tenant_name` VARCHAR(100) NOT NULL COMMENT '租户名称',
+    `plan_code` VARCHAR(32) DEFAULT 'BASIC' COMMENT '套餐编码',
+    `status` TINYINT DEFAULT 1 COMMENT '状态: 0-停用 1-启用',
+    `expire_time` DATETIME DEFAULT NULL COMMENT '到期时间',
+    `del_flag` TINYINT DEFAULT 0 COMMENT '删除标记: 0-未删除, 1-已删除',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_tenant_code` (`tenant_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='租户信息表';
+
 CREATE TABLE `cs_chat_session` (
     `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '会话ID',
     `session_id` VARCHAR(64) NOT NULL COMMENT '会话唯一标识',
@@ -95,6 +138,7 @@ CREATE TABLE `cs_chat_session` (
     `customer_id` BIGINT NOT NULL COMMENT '客户ID',
     `visitor_ref` VARCHAR(128) DEFAULT NULL COMMENT '外部访客标识（匿名会话合并用）',
     `agent_id` BIGINT DEFAULT NULL COMMENT '坐席ID',
+    `skill_group_code` VARCHAR(64) NOT NULL DEFAULT 'DEFAULT_GROUP' COMMENT '转人工路由的技能组编码',
     `session_type` TINYINT DEFAULT 1 COMMENT '会话类型: 1-AI客服, 2-人工客服',
     `session_status` TINYINT DEFAULT 1 COMMENT '会话状态: 1-进行中, 2-已结束',
     `start_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '开始时间',
@@ -108,7 +152,8 @@ CREATE TABLE `cs_chat_session` (
     KEY `idx_agent_id` (`agent_id`),
     KEY `idx_start_time` (`start_time`),
     KEY `idx_status_start` (`session_status`, `start_time`),
-    KEY `idx_tenant_queue` (`tenant_code`, `session_status`, `session_type`, `agent_id`)
+    KEY `idx_tenant_queue` (`tenant_code`, `session_status`, `session_type`, `agent_id`),
+    KEY `idx_tenant_group` (`tenant_code`, `skill_group_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='聊天会话表';
 
 CREATE TABLE `cs_chat_msg` (
@@ -946,6 +991,19 @@ WHERE u.username = 'admin' AND r.role_code = 'SUPER_ADMIN';
 INSERT INTO `cs_role_menu` (`role_id`, `menu_id`)
 SELECT r.id, m.id FROM `cs_role` r CROSS JOIN `cs_menu` m
 WHERE r.role_code = 'SUPER_ADMIN';
+
+-- 插入默认技能组与租户名录；DEFAULT_GROUP 是转人工未指定技能组时的兜底组
+INSERT INTO `cs_skill_group` (`tenant_code`, `group_code`, `group_name`, `skill_desc`, `data_scope`, `status`, `del_flag`) VALUES
+('default', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0),
+('ecommerce', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0),
+('finance', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0),
+('retail', 'DEFAULT_GROUP', '综合客服', '通用接待（转人工未指定技能组时的兜底组）', 'GROUP', 1, 0);
+
+INSERT INTO `cs_tenant` (`tenant_code`, `tenant_name`, `plan_code`, `status`, `expire_time`, `del_flag`) VALUES
+('default', '默认租户', 'BASIC', 1, NULL, 0),
+('ecommerce', '电商旗舰店', 'PRO', 1, '2027-08-15 23:59:59', 0),
+('finance', '金融事业部', 'ENTERPRISE', 1, '2027-09-01 23:59:59', 0),
+('retail', '新零售试点', 'TRIAL', 0, '2026-09-30 23:59:59', 0);
 
 SET FOREIGN_KEY_CHECKS = 1;
 
