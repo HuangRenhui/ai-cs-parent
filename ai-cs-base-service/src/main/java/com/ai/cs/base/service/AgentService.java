@@ -10,10 +10,12 @@ import com.ai.cs.common.util.JwtUtil;
 import com.ai.cs.common.util.ValidateUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import jakarta.annotation.Resource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import org.springframework.util.StringUtils;
 
@@ -35,6 +37,9 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
     /** 状态切换后通知会话服务补派排队会话，避免两个服务相互注入 */
     @Autowired
     private ApplicationEventPublisher eventPublisher;
+    /** 坐席-技能组绑定与在线成员查询 */
+    @Resource
+    private SkillGroupService skillGroupService;
 
     /**
      * 查询本租户坐席列表（按创建时间倒序），返回前抹除密码字段避免泄露
@@ -46,8 +51,11 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
         List<Agent> list = this.list(new LambdaQueryWrapper<Agent>()
                 .eq(Agent::getTenantCode, tenant)
                 .orderByDesc(Agent::getCreateTime));
-        // 密码置空，防止密文随接口返回
-        list.forEach(item -> item.setAgentPwd(null));
+        // 密码置空，防止密文随接口返回；技能组回显给编辑页
+        list.forEach(item -> {
+            item.setAgentPwd(null);
+            item.setSkillGroupIds(skillGroupService.groupIdsOfAgent(item.getId(), tenant));
+        });
         return list;
     }
 
@@ -56,6 +64,7 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
      *
      * @param agent 坐席信息（id 为空走新增，非空走更新）
      */
+    @Transactional(rollbackFor = Exception.class)
     public void saveAgent(Agent agent) {
         if (agent == null) {
             throw new BusinessException("坐席信息不能为空");
@@ -109,8 +118,13 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
             agent.setDelFlag(null);
             this.updateById(agent);
         }
+        // 技能组绑定与坐席保存在同一事务内，非法组编码会回滚坐席写入
+        if (agent.getSkillGroupIds() != null) {
+            skillGroupService.replaceAgentGroups(agent.getId(), agent.getTenantCode(), agent.getSkillGroupIds());
+        }
         if (AgentStatusEnum.ONLINE.getCode().equals(agent.getAgentStatus())) {
-            eventPublisher.publishEvent(new AgentOnlineEvent(agent.getId(), agent.getTenantCode()));
+            eventPublisher.publishEvent(new AgentOnlineEvent(agent.getId(), agent.getTenantCode(),
+                    skillGroupService.groupCodesOfAgent(agent.getId(), agent.getTenantCode())));
         }
     }
 
@@ -191,12 +205,24 @@ public class AgentService extends ServiceImpl<AgentMapper, Agent> {
         agent.setAgentStatus(targetStatus);
         this.updateById(agent);
         if (AgentStatusEnum.ONLINE.getCode().equals(targetStatus)) {
-            eventPublisher.publishEvent(new AgentOnlineEvent(agent.getId(), agent.getTenantCode()));
+            eventPublisher.publishEvent(new AgentOnlineEvent(agent.getId(), agent.getTenantCode(),
+                    skillGroupService.groupCodesOfAgent(agent.getId(), agent.getTenantCode())));
         }
     }
 
-    /** 坐席切为在线后的通知：由会话服务补派同租户排队会话，避免两个服务互相注入 */
-    public record AgentOnlineEvent(Long agentId, String tenantCode) {
+    /** 按租户 + 技能组编码查在线坐席 ID，供转人工选人复用 */
+    public List<Long> findOnlineAgentIdsByGroup(String tenantCode, String groupCode) {
+        return skillGroupService.onlineAgentIds(tenantCode, groupCode);
+    }
+
+    /**
+     * 坐席切为在线后的通知：由会话服务补派同租户排队会话，避免两个服务互相注入.
+     * groupIds 携带该坐席所属技能组编码，保留两参构造以兼容旧调用方。
+     */
+    public record AgentOnlineEvent(Long agentId, String tenantCode, List<String> groupCodes) {
+        public AgentOnlineEvent(Long agentId, String tenantCode) {
+            this(agentId, tenantCode, List.of());
+        }
     }
 
     /**

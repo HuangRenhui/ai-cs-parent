@@ -52,6 +52,8 @@ class QueueServiceTest {
     private ChatMsgMapper chatMsgMapper;
     @Mock
     private CustomerMapper customerMapper;
+    @Mock
+    private SkillGroupService skillGroupService;
 
     @InjectMocks
     private QueueService service;
@@ -67,6 +69,13 @@ class QueueServiceTest {
     @BeforeEach
     void setUp() {
         JwtContext.setCurrentUser(1L, "tester", TENANT);
+        org.mockito.Mockito.lenient().when(skillGroupService.resolveCode(any()))
+                .thenAnswer(invocation -> {
+                    String value = invocation.getArgument(0);
+                    return value == null || value.isBlank() ? SkillGroupService.DEFAULT_GROUP_CODE : value;
+                });
+        org.mockito.Mockito.lenient().when(skillGroupService.groupName(anyString(), anyString()))
+                .thenReturn(SkillGroupService.DEFAULT_GROUP_NAME);
     }
 
     @AfterEach

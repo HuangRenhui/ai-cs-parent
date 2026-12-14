@@ -28,6 +28,8 @@ public class ChatSession extends BaseEntity {
     private String visitorRef;
     /** 接待坐席ID（AI 会话时为空） */
     private Long agentId;
+    /** 转人工路由的技能组编码，默认 DEFAULT_GROUP */
+    private String skillGroupCode;
     /** 会话类型：1-AI会话 2-人工会话 */
     private Integer sessionType;
     /** 会话状态：1-进行中 2-已结束 */

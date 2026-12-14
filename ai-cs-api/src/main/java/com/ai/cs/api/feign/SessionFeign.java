@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 
 /**
  * 会话服务 Feign 接口（由基础服务提供实现）：会话创建、消息落库、转人工、查询快照。
@@ -32,7 +33,8 @@ public interface SessionFeign {
 
     /** 把指定会话转为人工接待，成功时 data 带接入坐席工号/姓名 */
     @PutMapping("/session/{sessionId}/transfer")
-    Result<TransferResultDTO> transfer(@PathVariable("sessionId") String sessionId);
+    Result<TransferResultDTO> transfer(@PathVariable("sessionId") String sessionId,
+                                       @RequestParam(value = "skillGroupCode", required = false) String skillGroupCode);
 
     /** 按 sessionId 查询会话快照（不存在时 data 为 null） */
     @GetMapping("/session/{sessionId}/snapshot")

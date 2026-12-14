@@ -108,8 +108,9 @@ public class SessionController {
      * 标记会话转人工并分配在线坐席（无在线坐席时仅改类型），返回接入坐席工号与姓名
      */
     @PutMapping("/{sessionId}/transfer")
-    public Result<TransferResultDTO> transfer(@PathVariable String sessionId) {
-        return Result.success("已转接人工", chatSessionService.markTransferred(sessionId));
+    public Result<TransferResultDTO> transfer(@PathVariable String sessionId,
+                                              @RequestParam(required = false) String skillGroupCode) {
+        return Result.success("已转接人工", chatSessionService.markTransferred(sessionId, skillGroupCode));
     }
 
     /**

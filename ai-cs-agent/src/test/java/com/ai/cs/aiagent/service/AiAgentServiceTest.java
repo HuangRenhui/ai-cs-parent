@@ -101,7 +101,7 @@ class AiAgentServiceTest {
         when(llmUtil.getIntent(anyString())).thenReturn(intent);
 
         assertEquals(PromptConst.LLM_BUSY_REPLY, aiAgentService.chat(chatDTO));
-        verify(sessionFeign, never()).transfer(anyString());
+        verify(sessionFeign, never()).transfer(anyString(), any());
     }
 
     @Test

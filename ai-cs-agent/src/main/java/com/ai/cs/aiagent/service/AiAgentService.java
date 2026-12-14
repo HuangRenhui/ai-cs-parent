@@ -392,7 +392,7 @@ public class AiAgentService {
             return PromptConst.TRANSFER_FAIL_REPLY;
         }
         try {
-            Result<TransferResultDTO> response = sessionFeign.transfer(dto.getSessionId());
+            Result<TransferResultDTO> response = sessionFeign.transfer(dto.getSessionId(), null);
             // 同时校验 Result 与 data，失败一律返回转接失败话术
             if (response == null || !response.isOk()) {
                 log.warn("转人工失败：会话服务返回失败 sessionId={}", dto.getSessionId());

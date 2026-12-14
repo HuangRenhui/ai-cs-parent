@@ -19,6 +19,8 @@ public class SessionDTO {
     private String visitorRef;
     /** 客服(坐席)ID */
     private Long agentId;
+    /** 转人工目标技能组编码，为空时走默认组 */
+    private String skillGroupCode;
     /** 会话类型（如 1-AI会话 2-人工会话） */
     private Integer sessionType;
     /** 发送方类型（对应 MsgTypeEnum：1-用户 2-AI 3-人工） */

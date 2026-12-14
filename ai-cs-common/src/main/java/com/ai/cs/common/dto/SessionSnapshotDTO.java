@@ -15,6 +15,8 @@ public class SessionSnapshotDTO {
     private String visitorRef;
     /** 接待坐席 ID */
     private Long agentId;
+    /** 会话路由的技能组编码 */
+    private String skillGroupCode;
     /** 会话类型：1-AI 2-人工 */
     private Integer sessionType;
     /** 会话状态：1-进行中 2-已结束 */

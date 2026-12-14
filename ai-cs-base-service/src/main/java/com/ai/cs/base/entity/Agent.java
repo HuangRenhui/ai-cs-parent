@@ -34,4 +34,7 @@ public class Agent extends BaseEntity {
     /** 逻辑删除标记：0-正常 1-已删除 */
     @TableLogic
     private Integer delFlag;
+    /** 所属技能组 ID 集合：关联存在 cs_agent_skill_group，编辑页回显与保存用 */
+    @TableField(exist = false)
+    private java.util.List<Long> skillGroupIds;
 }

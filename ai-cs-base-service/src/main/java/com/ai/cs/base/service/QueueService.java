@@ -10,8 +10,11 @@ import com.ai.cs.base.mapper.ChatSessionMapper;
 import com.ai.cs.base.mapper.CustomerMapper;
 import com.ai.cs.common.enums.AgentStatusEnum;
 import com.ai.cs.common.enums.SessionStatusEnum;
+import com.ai.cs.common.exception.BusinessException;
 import com.ai.cs.common.security.JwtContext;
+import com.ai.cs.common.util.JwtUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -42,8 +45,8 @@ import java.util.stream.Collectors;
 public class QueueService {
 
     private static final int HUMAN_SESSION_TYPE = 2;
-    /** 技能组路由尚未落地，与转人工分配保持一致 */
-    private static final String DEFAULT_SKILL_GROUP = "综合客服";
+    /** 未指定技能组的兜底编码，与转人工分配保持一致 */
+    private static final String DEFAULT_SKILL_GROUP = SkillGroupService.DEFAULT_GROUP_CODE;
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     @Resource
@@ -54,6 +57,8 @@ public class QueueService {
     private ChatMsgMapper chatMsgMapper;
     @Resource
     private CustomerMapper customerMapper;
+    @Resource
+    private SkillGroupService skillGroupService;
 
     /** 排队会话列表：按开始时间升序，字段口径与原有 /queue/list 保持一致 */
     public List<Map<String, Object>> queueItems() {
@@ -69,7 +74,9 @@ public class QueueService {
             row.put("sessionId", session.getSessionId());
             row.put("customerName", customerName(session, customerNames));
             row.put("lastMessage", lastMessage(session.getSessionId()));
-            row.put("skillGroup", DEFAULT_SKILL_GROUP);
+            String groupCode = skillGroupService.resolveCode(session.getSkillGroupCode());
+            row.put("skillGroupCode", groupCode);
+            row.put("skillGroup", skillGroupService.groupName(session.getTenantCode(), groupCode));
             row.put("waitSeconds", waitSeconds(session.getStartTime(), now));
             row.put("priority", 0);
             row.put("enqueueTime", session.getStartTime() == null ? "" : session.getStartTime().format(TIME_FORMATTER));
@@ -112,7 +119,77 @@ public class QueueService {
         result.put("idleAgents", Math.max(0, online.size() - busy));
         result.put("assignToday", count(assigned));
         result.put("abandonToday", count(abandoned));
+        result.put("bySkillGroup", groupMetrics(queued, now));
         return result;
+    }
+
+    /**
+     * 手动转接排队会话：目标技能组必须存在，目标坐席必须属于该组且同租户。
+     * 租户级账号不能跨租户改会话，平台级账号（含超管）不受此限制。
+     */
+    public void transferSession(String sessionId, String groupCode, Long agentId) {
+        if (!StringUtils.hasText(sessionId) || agentId == null) {
+            throw new BusinessException("会话与坐席不能为空");
+        }
+        ChatSession session = chatSessionMapper.selectOne(new LambdaQueryWrapper<ChatSession>()
+                .eq(ChatSession::getSessionId, sessionId)
+                .last("limit 1"));
+        if (session == null) {
+            throw new BusinessException("会话不存在");
+        }
+        String tenant = StringUtils.hasText(session.getTenantCode())
+                ? session.getTenantCode() : JwtContext.resolveTenantCode(null);
+        String callerTenant = JwtContext.getCurrentTenantCode();
+        if (StringUtils.hasText(callerTenant) && !callerTenant.equals(tenant)
+                && !JwtContext.hasPermission(JwtUtil.WILDCARD_PERMISSION)) {
+            throw new BusinessException(403, "无权转接其他租户的会话");
+        }
+        String code = skillGroupService.resolveCode(groupCode);
+        skillGroupService.requireByCode(tenant, code);
+        Agent agent = agentMapper.selectOne(new LambdaQueryWrapper<Agent>()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getTenantCode, tenant)
+                .last("limit 1"));
+        if (agent == null) {
+            throw new BusinessException("坐席不存在或无权操作");
+        }
+        if (!skillGroupService.agentInGroup(tenant, agentId, code)) {
+            throw new BusinessException("目标坐席不属于该技能组");
+        }
+        int rows = chatSessionMapper.update(null, new LambdaUpdateWrapper<ChatSession>()
+                .eq(ChatSession::getSessionId, sessionId)
+                .set(ChatSession::getTenantCode, tenant)
+                .set(ChatSession::getSkillGroupCode, code)
+                .set(ChatSession::getAgentId, agentId)
+                .set(ChatSession::getSessionType, HUMAN_SESSION_TYPE)
+                .set(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
+        if (rows == 0) {
+            throw new BusinessException("会话转接失败");
+        }
+    }
+
+    /** 按技能组拆分的排队指标；原字段保持不变，新增 bySkillGroup 供分组视图使用 */
+    private List<Map<String, Object>> groupMetrics(List<ChatSession> queued, LocalDateTime now) {
+        Map<String, List<ChatSession>> grouped = new LinkedHashMap<>();
+        for (ChatSession session : queued) {
+            String code = skillGroupService.resolveCode(session.getSkillGroupCode());
+            grouped.computeIfAbsent(code, ignored -> new ArrayList<>()).add(session);
+        }
+        List<Map<String, Object>> metrics = new ArrayList<>(grouped.size());
+        for (Map.Entry<String, List<ChatSession>> entry : grouped.entrySet()) {
+            List<ChatSession> sessions = entry.getValue();
+            long avg = Math.round(sessions.stream()
+                    .mapToLong(item -> waitSeconds(item.getStartTime(), now))
+                    .average().orElse(0.0));
+            String tenant = sessions.get(0).getTenantCode();
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("skillGroupCode", entry.getKey());
+            row.put("skillGroup", skillGroupService.groupName(tenant, entry.getKey()));
+            row.put("waiting", sessions.size());
+            row.put("avgWaitSeconds", avg);
+            metrics.add(row);
+        }
+        return metrics;
     }
 
     /** 同租户、人工类型的基础条件；租户为空时由平台账号看全量 */

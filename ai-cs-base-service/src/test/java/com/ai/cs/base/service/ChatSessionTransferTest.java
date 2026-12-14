@@ -46,6 +46,8 @@ class ChatSessionTransferTest {
     @Mock
     private AgentService agentService;
     @Mock
+    private SkillGroupService skillGroupService;
+    @Mock
     private ChatSessionMapper chatSessionMapper;
     @Mock
     private StringRedisTemplate redisTemplate;
@@ -68,6 +70,12 @@ class ChatSessionTransferTest {
         lenient().doReturn(chatSessionMapper).when(service).getBaseMapper();
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         lenient().when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(false);
+        lenient().when(skillGroupService.resolveCode(any())).thenAnswer(invocation -> {
+            String value = invocation.getArgument(0);
+            return value == null || value.isBlank() ? SkillGroupService.DEFAULT_GROUP_CODE : value;
+        });
+        lenient().when(skillGroupService.groupName(anyString(), anyString()))
+                .thenReturn(SkillGroupService.DEFAULT_GROUP_NAME);
     }
 
     @AfterEach
@@ -82,6 +90,7 @@ class ChatSessionTransferTest {
                 agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()),
                 agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode())));
         doReturn(List.of(held(1L), held(1L), held(2L))).when(service).list(any(Wrapper.class));
+        when(skillGroupService.onlineAgentIds(eq(TENANT), anyString())).thenReturn(List.of(1L, 2L));
 
         assertEquals(2L, service.pickLeastBusyOnlineAgent(TENANT));
     }
@@ -91,7 +100,7 @@ class ChatSessionTransferTest {
     void noOnlineAgentStaysQueued() {
         ChatSession session = session(null, 1);
         doReturn(session).when(service).getOne(any(Wrapper.class));
-        when(agentService.list(any(Wrapper.class))).thenReturn(List.of());
+        when(skillGroupService.onlineAgentIds(eq(TENANT), anyString())).thenReturn(List.of());
         when(chatSessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
 
         TransferResultDTO result = service.markTransferred("s1");
@@ -111,6 +120,7 @@ class ChatSessionTransferTest {
                 agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()),
                 agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode())));
         doReturn(List.of(held(1L), held(1L))).when(service).list(any(Wrapper.class));
+        when(skillGroupService.onlineAgentIds(eq(TENANT), anyString())).thenReturn(List.of(1L, 2L));
         doAnswer(invocation -> {
             session.setAgentId(2L);
             return 1;
@@ -151,6 +161,7 @@ class ChatSessionTransferTest {
         when(agentService.list(any(Wrapper.class))).thenReturn(List.of(
                 agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode())));
         doReturn(List.of()).when(service).list(any(Wrapper.class));
+        when(skillGroupService.onlineAgentIds(eq(TENANT), anyString())).thenReturn(List.of(1L));
         doAnswer(invocation -> {
             session.setAgentId(1L);
             return 1;
@@ -177,6 +188,7 @@ class ChatSessionTransferTest {
         when(agentService.list(any(Wrapper.class))).thenReturn(List.of(
                 agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()),
                 agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode())));
+        when(skillGroupService.onlineAgentIds(eq(TENANT), anyString())).thenReturn(List.of(1L, 2L));
         when(chatSessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
         doReturn(first).when(service).getOne(any(Wrapper.class));
 
@@ -196,7 +208,7 @@ class ChatSessionTransferTest {
         doAnswer(invocation -> listCalls.getAndIncrement() == 0
                 ? List.of(queued(13L, "s13"))
                 : List.of()).when(service).list(any(Wrapper.class));
-        when(agentService.list(any(Wrapper.class))).thenReturn(List.of());
+        when(skillGroupService.onlineAgentIds(eq(TENANT), anyString())).thenReturn(List.of());
 
         assertEquals(0, service.assignQueuedSessions(TENANT));
         verify(chatSessionMapper, never()).update(any(), any(Wrapper.class));
@@ -215,6 +227,20 @@ class ChatSessionTransferTest {
         verify(service, never()).assignQueuedSessions("  ");
         verify(service).assignQueuedSessions("other-tenant");
         verify(service).assignQueuedSessions(TENANT);
+    }
+
+    @Test
+    @DisplayName("按技能组过滤候选坐席，目标组无人时保持排队")
+    void picksOnlyAgentsOfRequestedGroup() {
+        when(agentService.list(any(Wrapper.class))).thenReturn(List.of(
+                agent(1L, "a001", "小李", AgentStatusEnum.ONLINE.getCode()),
+                agent(2L, "a002", "小王", AgentStatusEnum.ONLINE.getCode())));
+        when(skillGroupService.onlineAgentIds(TENANT, "GROUP_AFTER_SALE")).thenReturn(List.of(2L));
+        when(skillGroupService.onlineAgentIds(TENANT, "GROUP_EMPTY")).thenReturn(List.of());
+        doReturn(List.of(held(1L), held(1L))).when(service).list(any(Wrapper.class));
+
+        assertEquals(2L, service.pickLeastBusyOnlineAgent(TENANT, "GROUP_AFTER_SALE", Map.of()));
+        assertNull(service.pickLeastBusyOnlineAgent(TENANT, "GROUP_EMPTY", Map.of()));
     }
 
     private ChatSession queued(Long id, String sessionId) {

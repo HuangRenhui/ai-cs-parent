@@ -40,6 +40,8 @@ class ChatSessionTenantTest {
 
     @Mock
     private AgentService agentService;
+    @Mock
+    private SkillGroupService skillGroupService;
 
     @Spy
     @InjectMocks
@@ -53,6 +55,11 @@ class ChatSessionTenantTest {
     @BeforeEach
     void setUp() {
         JwtContext.setCurrentUser(1L, "tester", TENANT_A);
+        lenient().when(skillGroupService.resolveCode(any()))
+                .thenAnswer(invocation -> {
+                    String value = invocation.getArgument(0);
+                    return value == null || value.isBlank() ? SkillGroupService.DEFAULT_GROUP_CODE : value;
+                });
     }
 
     @AfterEach

@@ -40,10 +40,10 @@ public class SessionFeignFallback implements SessionFeign {
      * 避免上层误判为「已转接」。
      */
     @Override
-    public Result<TransferResultDTO> transfer(String sessionId) {
+    public Result<TransferResultDTO> transfer(String sessionId, String skillGroupCode) {
         // 必须返回 fail 或 data=null，绝不能造一个「有坐席」的假数据，
         // 否则上层会误判为「已转接」，向用户谎称已接入人工
-        log.error("转人工失败，触发熔断降级 sessionId={}", sessionId);
+        log.error("转人工失败，触发熔断降级 sessionId={} skillGroup={}", sessionId, skillGroupCode);
         return Result.fail(503, "会话服务暂不可用");
     }
 

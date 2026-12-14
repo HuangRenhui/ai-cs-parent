@@ -57,6 +57,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
     private ChatMsgMapper chatMsgMapper;
     @Resource
     private AgentService agentService;
+    @Resource
+    private SkillGroupService skillGroupService;
     @Autowired(required = false)
     private OpenWebhookClient openWebhookClient;
     @Autowired(required = false)
@@ -118,6 +120,7 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         session.setVisitorRef(tokenVisitorRef != null ? tokenVisitorRef
                 : (StringUtils.hasText(dto.getVisitorRef()) ? dto.getVisitorRef().trim() : null));
         session.setAgentId(dto.getAgentId());
+        session.setSkillGroupCode(skillGroupService.resolveCode(dto.getSkillGroupCode()));
         // 默认 AI 会话
         session.setSessionType(dto.getSessionType() == null ? 1 : dto.getSessionType());
         session.setSessionStatus(SessionStatusEnum.ONGOING.getCode());
@@ -199,6 +202,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         dto.setCustomerId(session.getCustomerId());
         dto.setVisitorRef(session.getVisitorRef());
         dto.setAgentId(session.getAgentId());
+        dto.setSkillGroupCode(StringUtils.hasText(session.getSkillGroupCode())
+                ? session.getSkillGroupCode() : DEFAULT_SKILL_GROUP);
         dto.setSessionType(session.getSessionType());
         dto.setSessionStatus(session.getSessionStatus());
         return dto;
@@ -344,8 +349,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
     private static final long TRANSFER_LOCK_TTL_SECONDS = 5L;
     /** 单次坐席上线最多补派的排队会话数，避免一次请求占用过长 */
     private static final int QUEUE_BATCH_LIMIT = 20;
-    /** 默认技能组：技能组路由尚未落地，统一挂在综合客服 */
-    private static final String DEFAULT_SKILL_GROUP = "综合客服";
+    /** 默认技能组编码：转人工未指定组时沿用原有「综合客服」口径 */
+    private static final String DEFAULT_SKILL_GROUP = SkillGroupService.DEFAULT_GROUP_CODE;
     /** 按 value 比对释放锁，防止锁超时后误删其他请求的锁 */
     private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>(
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
@@ -361,6 +366,15 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
      * @return 已分配时带坐席工号/姓名，排队时只带默认技能组
      */
     public TransferResultDTO markTransferred(String sessionId) {
+        return markTransferred(sessionId, null);
+    }
+
+    /**
+     * 转人工：会话类型改为人工，按「同租户 + 同技能组 + 在线 + 当前接待数最少」分配坐席。
+     *
+     * <p>请求未指定技能组时沿用会话已有组，仍为空则走默认组；无在线坐席时仅改类型并排队。</p>
+     */
+    public TransferResultDTO markTransferred(String sessionId, String requestedGroupCode) {
         if (!StringUtils.hasText(sessionId)) {
             throw new BusinessException("会话ID不能为空");
         }
@@ -376,18 +390,21 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
             assertReadableByCurrentUser(sessionId);
             // 已有租户的会话不能被平台级账号改写成 default
             String sessionTenant = StringUtils.hasText(session.getTenantCode()) ? session.getTenantCode() : tenant;
+            String groupCode = skillGroupService.resolveCode(StringUtils.hasText(requestedGroupCode)
+                    ? requestedGroupCode : session.getSkillGroupCode());
 
             // 已派单：重复点击不换坐席，避免负载被重复计算
             if (Integer.valueOf(2).equals(session.getSessionType()) && session.getAgentId() != null) {
-                return toTransferResult(session.getAgentId(), sessionTenant, 0);
+                return toTransferResult(session.getAgentId(), sessionTenant, groupCode, 0);
             }
 
-            Long agentId = pickLeastBusyOnlineAgent(sessionTenant);
+            Long agentId = pickLeastBusyOnlineAgent(sessionTenant, groupCode, Collections.emptyMap());
             if (agentId == null) {
-                // 无在线坐席：只改会话类型，agentId 留空供后续派单
+                // 无在线坐席：只改会话类型与路由组，agentId 留空供后续派单
                 int rows = this.getBaseMapper().update(null, new LambdaUpdateWrapper<ChatSession>()
                         .eq(ChatSession::getSessionId, sessionId)
                         .set(ChatSession::getTenantCode, sessionTenant)
+                        .set(ChatSession::getSkillGroupCode, groupCode)
                         .set(ChatSession::getSessionType, 2)
                         .set(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
                 if (rows == 0) {
@@ -400,19 +417,20 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
                         .and(w -> w.isNull(ChatSession::getAgentId).or().eq(ChatSession::getAgentId, 0L))
                         .set(ChatSession::getTenantCode, sessionTenant)
                         .set(ChatSession::getAgentId, agentId)
+                        .set(ChatSession::getSkillGroupCode, groupCode)
                         .set(ChatSession::getSessionType, 2)
                         .set(ChatSession::getSessionStatus, SessionStatusEnum.ONGOING.getCode()));
                 if (rows == 0) {
                     session = getBySessionId(sessionId);
-                    return toTransferResult(session == null ? null : session.getAgentId(), sessionTenant, 0);
+                    return toTransferResult(session == null ? null : session.getAgentId(), sessionTenant, groupCode, 0);
                 }
             }
 
             session = getBySessionId(sessionId);
             fireWebhook("transfer_agent", session);
-            log.info("转人工分配 sessionId={} tenant={} agentId={}", sessionId, sessionTenant,
+            log.info("转人工分配 sessionId={} tenant={} group={} agentId={}", sessionId, sessionTenant, groupCode,
                     session == null ? null : session.getAgentId());
-            return toTransferResult(session == null ? null : session.getAgentId(), sessionTenant, 0);
+            return toTransferResult(session == null ? null : session.getAgentId(), sessionTenant, groupCode, 0);
         } finally {
             if (locked) {
                 unlock(lockKey, lockValue);
@@ -468,7 +486,8 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
             Map<Long, Long> extraLoad = new HashMap<>();
             int assigned = 0;
             for (ChatSession waiting : queued) {
-                Long agentId = pickLeastBusyOnlineAgent(tenant, extraLoad);
+                String groupCode = skillGroupService.resolveCode(waiting.getSkillGroupCode());
+                Long agentId = pickLeastBusyOnlineAgent(tenant, groupCode, extraLoad);
                 if (agentId == null) {
                     break;
                 }
@@ -499,15 +518,29 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
      * 在当前租户的在线坐席里选「进行中人工会话数最少」的一位；数量相同时 ID 小的优先。
      */
     Long pickLeastBusyOnlineAgent(String tenant) {
-        return pickLeastBusyOnlineAgent(tenant, Collections.emptyMap());
+        return pickLeastBusyOnlineAgent(tenant, DEFAULT_SKILL_GROUP, Collections.emptyMap());
     }
 
-    /** 选人时可额外计入本批刚分派的负载，防止连续命中同一坐席 */
     Long pickLeastBusyOnlineAgent(String tenant, Map<Long, Long> extraLoad) {
-        List<Agent> online = agentService.list(new LambdaQueryWrapper<Agent>()
+        return pickLeastBusyOnlineAgent(tenant, DEFAULT_SKILL_GROUP, extraLoad);
+    }
+
+    /** 按技能组选人，额外计入本批刚分派的负载，防止连续命中同一坐席 */
+    Long pickLeastBusyOnlineAgent(String tenant, String groupCode, Map<Long, Long> extraLoad) {
+        String code = skillGroupService.resolveCode(groupCode);
+        List<Long> groupAgentIds = skillGroupService.onlineAgentIds(tenant, code);
+        LambdaQueryWrapper<Agent> wrapper = new LambdaQueryWrapper<Agent>()
                 .eq(Agent::getTenantCode, tenant)
                 .eq(Agent::getAgentStatus, AgentStatusEnum.ONLINE.getCode())
-                .orderByAsc(Agent::getId));
+                .orderByAsc(Agent::getId);
+        // 正常实现返回空集合表示组内无人；null 仅出现在未注入依赖的测试场景，按不限制兼容
+        if (groupAgentIds != null) {
+            if (groupAgentIds.isEmpty()) {
+                return null;
+            }
+            wrapper.in(Agent::getId, groupAgentIds);
+        }
+        List<Agent> online = agentService.list(wrapper);
         if (online == null || online.isEmpty()) {
             return null;
         }
@@ -562,10 +595,16 @@ public class ChatSessionService extends ServiceImpl<ChatSessionMapper, ChatSessi
         }
     }
 
-    /** 已分配的会话转成前端接待卡字段；排队时只带默认技能组 */
     private TransferResultDTO toTransferResult(Long agentId, String tenant, int waitSeconds) {
+        return toTransferResult(agentId, tenant, DEFAULT_SKILL_GROUP, waitSeconds);
+    }
+
+    /** 已分配的会话转成前端接待卡字段，技能组展示名从真实技能组读取 */
+    private TransferResultDTO toTransferResult(Long agentId, String tenant, String groupCode, int waitSeconds) {
         TransferResultDTO result = new TransferResultDTO();
-        result.setSkill(DEFAULT_SKILL_GROUP);
+        String code = skillGroupService.resolveCode(groupCode);
+        result.setSkillGroupCode(code);
+        result.setSkill(skillGroupService.groupName(tenant, code));
         result.setWaitSeconds(waitSeconds);
         if (agentId == null) {
             return result;

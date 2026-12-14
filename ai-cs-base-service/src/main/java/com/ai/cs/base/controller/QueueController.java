@@ -11,7 +11,7 @@ import java.util.Map;
 /**
  * 排队与转接控制器
  *
- * <p>排队列表与监控指标来自 {@link QueueService}；手动分配、转接、咨询与移出仍为演示桩。</p>
+ * <p>排队列表、监控指标与转接来自 {@link QueueService}；手动分配、咨询与移出仍为演示桩。</p>
  *
  * @author huangrenhui
  */
@@ -40,12 +40,13 @@ public class QueueController {
         return Result.success("已分配坐席（演示）");
     }
 
-    /** 转接会话（演示桩） */
+    /** 转接会话：校验技能组与坐席归属后真实写入会话 */
     @PutMapping("/{sessionId}/transfer")
     public Result<String> transfer(@PathVariable String sessionId,
                                    @RequestParam(required = false) String skillGroup,
                                    @RequestParam(required = false) Long agentId) {
-        return Result.success("已转接（演示）");
+        queueService.transferSession(sessionId, skillGroup, agentId);
+        return Result.success("已转接");
     }
 
     /** 发起咨询（演示桩） */

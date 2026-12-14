@@ -15,8 +15,10 @@ public class TransferResultDTO {
     private String agentAccount;
     /** 坐席姓名 */
     private String agentName;
-    /** 技能组（无配置时为综合客服） */
+    /** 技能组展示名（无配置时为综合客服） */
     private String skill;
+    /** 技能组编码，前端可直接作为转接参数回传 */
+    private String skillGroupCode;
     /** 排队等待秒数；已接入为 0 */
     private Integer waitSeconds;
 
