@@ -45,7 +45,11 @@ public class OpsFacadeService {
     @Value("${ops.base-service-url:http://localhost:8084}")
     private String baseServiceUrl;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate = new RestTemplate(
+            new org.springframework.http.client.SimpleClientHttpRequestFactory() {{
+                setConnectTimeout(800);
+                setReadTimeout(2000);
+            }});
 
     /**
      * 启动后把「模型近 5 分钟失败次数」查询回调注入告警存储，供告警规则实时取值。

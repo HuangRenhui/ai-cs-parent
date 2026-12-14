@@ -38,7 +38,7 @@ public class ModelUsageConsumeTask {
     /** 每轮从 Redis Stream 批量读取的最大条数，防止单次任务过大拖垮数据库 */
     private static final int BATCH = 200;
 
-    @Resource
+    @Resource(name = "stringRedisTemplate")
     private StringRedisTemplate redisTemplate;
 
     @Resource

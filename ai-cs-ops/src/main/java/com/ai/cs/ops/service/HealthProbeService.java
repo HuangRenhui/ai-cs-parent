@@ -5,6 +5,7 @@ import com.ai.cs.ops.dto.OpsHealthItemVO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,35 +29,48 @@ public class HealthProbeService {
     @Resource
     private OpsProperties opsProperties;
 
+    private RestTemplate restTemplate;
+
+    @jakarta.annotation.PostConstruct
+    public void init() {
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(opsProperties.getConnectTimeoutMs());
+        factory.setReadTimeout(2000);
+        restTemplate = new RestTemplate(factory);
+    }
+
     /**
      * 探测配置清单中的全部服务（占位：按配置回显 UNKNOWN）。
      */
     public List<OpsHealthItemVO> probeAll() {
-        log.info("[占位] 服务健康探测未实现，状态统一回显 UNKNOWN");
         List<OpsHealthItemVO> items = new ArrayList<>();
         for (OpsProperties.ServiceEndpoint endpoint : opsProperties.getServices()) {
-            items.add(placeholder(endpoint.getName(), endpoint.getUrl()));
+            items.add(probe(endpoint.getName(), endpoint.getUrl()));
         }
         return items;
     }
 
     /**
-     * 探测单个服务（占位：不发起请求，返回 UNKNOWN）。
+     * 探测单个服务：2xx 判 UP，其余响应码或异常判 DOWN。
      */
     public OpsHealthItemVO probe(String name, String url) {
-        log.info("[占位] 单个服务健康探测未实现 name={} url={}", name, url);
-        return placeholder(name, url);
-    }
-
-    /**
-     * 组装未探测状态的返回项。
-     */
-    private OpsHealthItemVO placeholder(String name, String url) {
         OpsHealthItemVO item = new OpsHealthItemVO();
         item.setName(name);
         item.setUrl(url);
-        item.setStatus(STATUS_UNKNOWN);
-        item.setMessage("探测未实现（占位）");
+        long start = System.currentTimeMillis();
+        try {
+            org.springframework.http.ResponseEntity<String> response =
+                    restTemplate.getForEntity(url, String.class);
+            int code = response.getStatusCode().value();
+            item.setHttpStatus(code);
+            item.setStatus(code >= 200 && code < 300 ? "UP" : "DOWN");
+            item.setMessage(code >= 200 && code < 300 ? "可达" : "HTTP " + code);
+        } catch (Exception e) {
+            item.setStatus("DOWN");
+            item.setMessage(e.getClass().getSimpleName());
+        }
+        item.setLatencyMs(System.currentTimeMillis() - start);
         return item;
     }
 }
