@@ -110,6 +110,23 @@ public class DataRetentionService extends ServiceImpl<DataRetentionMapper, DataR
      * @return 是否成功
      */
     public boolean saveOrUpdateRetention(DataRetention dataRetention) {
+        return saveOrUpdateRetention(dataRetention, null);
+    }
+
+    /**
+     * 按调用方令牌租户收敛的保存/删除入口：令牌带租户时强制归属该租户并校验目标 id，
+     * 平台级账号（tokenTenant 为空）保留跨租户能力。
+     */
+    public boolean saveOrUpdateRetention(DataRetention dataRetention, String tokenTenant) {
+        if (StringUtils.hasText(tokenTenant)) {
+            if (dataRetention.getId() != null) {
+                DataRetention existing = getById(dataRetention.getId());
+                if (existing == null || !tokenTenant.equals(existing.getTenantCode())) {
+                    throw new com.ai.cs.common.exception.BusinessException(403, "无权操作该租户的数据保留策略");
+                }
+            }
+            dataRetention.setTenantCode(tokenTenant);
+        }
         if (!StringUtils.hasText(dataRetention.getTenantCode())) {
             dataRetention.setTenantCode("default");
         }
@@ -126,5 +143,16 @@ public class DataRetentionService extends ServiceImpl<DataRetentionMapper, DataR
             dataRetention.setAllowUserDelete(1);
         }
         return saveOrUpdate(dataRetention);
+    }
+
+    /** 按令牌租户删除：绑定租户时只能删除本租户记录 */
+    public boolean deleteByIdForTenant(Long id, String tokenTenant) {
+        if (StringUtils.hasText(tokenTenant)) {
+            DataRetention existing = getById(id);
+            if (existing == null || !tokenTenant.equals(existing.getTenantCode())) {
+                throw new com.ai.cs.common.exception.BusinessException(403, "无权操作该租户的数据保留策略");
+            }
+        }
+        return removeById(id);
     }
 }

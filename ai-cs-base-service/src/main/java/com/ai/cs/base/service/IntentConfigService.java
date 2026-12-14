@@ -80,6 +80,19 @@ public class IntentConfigService extends ServiceImpl<IntentConfigMapper, IntentC
      * @return 是否成功
      */
     public boolean saveOrUpdateIntent(IntentConfig intentConfig) {
+        return saveOrUpdateIntent(intentConfig, null);
+    }
+
+    public boolean saveOrUpdateIntent(IntentConfig intentConfig, String tokenTenant) {
+        if (StringUtils.hasText(tokenTenant)) {
+            if (intentConfig.getId() != null) {
+                IntentConfig existing = getById(intentConfig.getId());
+                if (existing == null || !tokenTenant.equals(existing.getTenantCode())) {
+                    throw new com.ai.cs.common.exception.BusinessException(403, "无权操作该租户的意图配置");
+                }
+            }
+            intentConfig.setTenantCode(tokenTenant);
+        }
         if (!StringUtils.hasText(intentConfig.getTenantCode())) {
             intentConfig.setTenantCode("default");
         }
@@ -102,11 +115,27 @@ public class IntentConfigService extends ServiceImpl<IntentConfigMapper, IntentC
      * @return 是否成功
      */
     public boolean deleteIntent(Long id) {
+        return deleteIntent(id, null);
+    }
+
+    public boolean deleteIntent(Long id, String tokenTenant) {
         IntentConfig intentConfig = getById(id);
         if (intentConfig != null) {
+            if (StringUtils.hasText(tokenTenant) && !tokenTenant.equals(intentConfig.getTenantCode())) {
+                throw new com.ai.cs.common.exception.BusinessException(403, "无权操作该租户的意图配置");
+            }
             intentConfig.setDelFlag(1);
             return updateById(intentConfig);
         }
         return false;
+    }
+
+    /** 按令牌租户查询单条：绑定租户时不能读到其他租户记录 */
+    public IntentConfig getByIdForTenant(Long id, String tokenTenant) {
+        IntentConfig config = getById(id);
+        if (config != null && StringUtils.hasText(tokenTenant) && !tokenTenant.equals(config.getTenantCode())) {
+            throw new com.ai.cs.common.exception.BusinessException(403, "无权访问该租户的意图配置");
+        }
+        return config;
     }
 }

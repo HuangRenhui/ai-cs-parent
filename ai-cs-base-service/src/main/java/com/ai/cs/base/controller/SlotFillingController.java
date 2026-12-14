@@ -64,7 +64,7 @@ public class SlotFillingController {
      */
     @GetMapping("/{id}")
     public Result<SlotFilling> getById(@PathVariable Long id) {
-        return Result.success(slotFillingService.getById(id));
+        return Result.success(slotFillingService.getByIdForTenant(id, JwtContext.getCurrentTenantCode()));
     }
 
     /**
@@ -75,7 +75,7 @@ public class SlotFillingController {
      */
     @PostMapping("/save")
     public Result<Boolean> save(@RequestBody SlotFilling slotFilling) {
-        return Result.success(slotFillingService.saveOrUpdateSlot(slotFilling));
+        return Result.success(slotFillingService.saveOrUpdateSlot(slotFilling, JwtContext.getCurrentTenantCode()));
     }
 
     /**
@@ -86,6 +86,6 @@ public class SlotFillingController {
      */
     @DeleteMapping("/delete/{id}")
     public Result<Boolean> delete(@PathVariable Long id) {
-        return Result.success(slotFillingService.deleteSlot(id));
+        return Result.success(slotFillingService.deleteSlot(id, JwtContext.getCurrentTenantCode()));
     }
 }

@@ -112,6 +112,19 @@ public class SlotFillingService extends ServiceImpl<SlotFillingMapper, SlotFilli
      * @return 是否成功
      */
     public boolean saveOrUpdateSlot(SlotFilling slotFilling) {
+        return saveOrUpdateSlot(slotFilling, null);
+    }
+
+    public boolean saveOrUpdateSlot(SlotFilling slotFilling, String tokenTenant) {
+        if (StringUtils.hasText(tokenTenant)) {
+            if (slotFilling.getId() != null) {
+                SlotFilling existing = getById(slotFilling.getId());
+                if (existing == null || !tokenTenant.equals(existing.getTenantCode())) {
+                    throw new com.ai.cs.common.exception.BusinessException(403, "无权操作该租户的槽位配置");
+                }
+            }
+            slotFilling.setTenantCode(tokenTenant);
+        }
         if (!StringUtils.hasText(slotFilling.getTenantCode())) {
             slotFilling.setTenantCode("default");
         }
@@ -137,11 +150,27 @@ public class SlotFillingService extends ServiceImpl<SlotFillingMapper, SlotFilli
      * @return 是否成功
      */
     public boolean deleteSlot(Long id) {
+        return deleteSlot(id, null);
+    }
+
+    public boolean deleteSlot(Long id, String tokenTenant) {
         SlotFilling slotFilling = getById(id);
         if (slotFilling != null) {
+            if (StringUtils.hasText(tokenTenant) && !tokenTenant.equals(slotFilling.getTenantCode())) {
+                throw new com.ai.cs.common.exception.BusinessException(403, "无权操作该租户的槽位配置");
+            }
             slotFilling.setDelFlag(1);
             return updateById(slotFilling);
         }
         return false;
+    }
+
+    /** 按令牌租户查询单条：绑定租户时不能读到其他租户记录 */
+    public SlotFilling getByIdForTenant(Long id, String tokenTenant) {
+        SlotFilling slot = getById(id);
+        if (slot != null && StringUtils.hasText(tokenTenant) && !tokenTenant.equals(slot.getTenantCode())) {
+            throw new com.ai.cs.common.exception.BusinessException(403, "无权访问该租户的槽位配置");
+        }
+        return slot;
     }
 }

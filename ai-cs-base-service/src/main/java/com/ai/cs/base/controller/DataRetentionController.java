@@ -73,7 +73,8 @@ public class DataRetentionController {
     @PostMapping("/save")
     public Result<Boolean> save(@RequestBody DataRetention dataRetention) {
         try {
-            boolean success = dataRetentionService.saveOrUpdateRetention(dataRetention);
+            boolean success = dataRetentionService.saveOrUpdateRetention(dataRetention,
+                    JwtContext.getCurrentTenantCode());
             return Result.success(success);
         } catch (Exception e) {
             log.error("保存数据保留策略失败", e);
@@ -90,7 +91,7 @@ public class DataRetentionController {
     @DeleteMapping("/delete/{id}")
     public Result<Boolean> delete(@PathVariable Long id) {
         try {
-            boolean success = dataRetentionService.removeById(id);
+            boolean success = dataRetentionService.deleteByIdForTenant(id, JwtContext.getCurrentTenantCode());
             return Result.success(success);
         } catch (Exception e) {
             log.error("删除数据保留策略失败", e);

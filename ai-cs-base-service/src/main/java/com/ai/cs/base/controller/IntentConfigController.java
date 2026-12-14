@@ -59,7 +59,7 @@ public class IntentConfigController {
      */
     @GetMapping("/{id}")
     public Result<IntentConfig> getById(@PathVariable Long id) {
-        return Result.success(intentConfigService.getById(id));
+        return Result.success(intentConfigService.getByIdForTenant(id, JwtContext.getCurrentTenantCode()));
     }
 
     /**
@@ -70,7 +70,7 @@ public class IntentConfigController {
      */
     @PostMapping("/save")
     public Result<Boolean> save(@RequestBody IntentConfig intentConfig) {
-        return Result.success(intentConfigService.saveOrUpdateIntent(intentConfig));
+        return Result.success(intentConfigService.saveOrUpdateIntent(intentConfig, JwtContext.getCurrentTenantCode()));
     }
 
     /**
@@ -81,6 +81,6 @@ public class IntentConfigController {
      */
     @DeleteMapping("/delete/{id}")
     public Result<Boolean> delete(@PathVariable Long id) {
-        return Result.success(intentConfigService.deleteIntent(id));
+        return Result.success(intentConfigService.deleteIntent(id, JwtContext.getCurrentTenantCode()));
     }
 }
