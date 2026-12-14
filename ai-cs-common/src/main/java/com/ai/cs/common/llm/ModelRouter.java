@@ -65,7 +65,7 @@ public class ModelRouter {
             "ollama", "http://localhost:11434/v1");
 
     /** type -> 该能力下已启用模型列表（按 active 优先 + priority 升序） */
-    private final Map<String, List<AiModelRoute>> candidates = new ConcurrentHashMap<>();
+    private volatile Map<String, List<AiModelRoute>> candidates = new ConcurrentHashMap<>();
 
     private final OpenAiCompatClient client = new OpenAiCompatClient(DEFAULT_TIMEOUT_SECONDS);
 
@@ -291,8 +291,7 @@ public class ModelRouter {
         Map<String, List<AiModelRoute>> sorted = new HashMap<>();
         grouped.forEach((type, list) -> sorted.put(type, sort(list)));
 
-        candidates.clear();
-        candidates.putAll(sorted);
+        candidates = new ConcurrentHashMap<>(sorted);
         lastRefreshAt = System.currentTimeMillis();
         writeRegistryToRedis(sorted);
         log.info("本地模型池已注册: {}", describe(sorted));
@@ -382,8 +381,7 @@ public class ModelRouter {
                     }
                 });
             }
-            candidates.clear();
-            candidates.putAll(rebuilt);
+            candidates = new ConcurrentHashMap<>(rebuilt);
             lastRegistryVersion = version;
             log.info("模型注册表已刷新: {}", describe(rebuilt));
         } catch (Exception e) {

@@ -21,6 +21,11 @@ public class ActuatorSecurityConfig extends AbstractGatewayFilterFactory<Object>
     private String actuatorToken;
 
     @Override
+    public String name() {
+        return "ActuatorSecurity";
+    }
+
+    @Override
     public GatewayFilter apply(Object config) {
         return (exchange, chain) -> {
             String path = exchange.getRequest().getURI().getPath();

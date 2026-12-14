@@ -17,7 +17,7 @@ import java.util.List;
  * @author huangrenhui
  * @date 2026/7/20
  */
-@FeignClient(value = "ai-cs-base-service", url = "${feign.base-service.url:http://localhost:8084}", fallback = BaseServiceFeignFallback.class)
+@FeignClient(value = "ai-cs-base-service", contextId = "baseServiceFeign", url = "${feign.base-service.url:http://localhost:8084}", fallback = BaseServiceFeignFallback.class)
 public interface BaseServiceFeign {
 
     /** 按 ID 查询客户信息 */
@@ -30,10 +30,10 @@ public interface BaseServiceFeign {
 
     /** 获取租户启用的意图列表 */
     @GetMapping("/system/intent/list")
-    Result<List<IntentConfigDTO>> getEnabledIntents(@RequestParam(required = false) String tenantCode);
+    Result<List<IntentConfigDTO>> getEnabledIntents(@RequestParam(value = "tenantCode", required = false) String tenantCode);
 
     /** 获取意图关联的槽位列表 */
     @GetMapping("/system/slot/list")
-    Result<List<SlotFillingDTO>> getSlotsByIntent(@RequestParam(required = false) String tenantCode,
-                                                 @RequestParam(required = false) String intentCode);
+    Result<List<SlotFillingDTO>> getSlotsByIntent(@RequestParam(value = "tenantCode", required = false) String tenantCode,
+                                                 @RequestParam(value = "intentCode", required = false) String intentCode);
 }

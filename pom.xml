@@ -83,6 +83,7 @@
                     <configuration>
                         <release>17</release>
                         <encoding>UTF-8</encoding>
+                        <parameters>true</parameters>
                     </configuration>
                 </plugin>
             </plugins>
@@ -330,6 +331,12 @@
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
+        </dependency>
+        <!-- 覆盖 MyBatis-Plus 3.5.7 传递的 mybatis-spring 2.1.2，兼容 Spring Framework 6.1 -->
+        <dependency>
+            <groupId>org.mybatis</groupId>
+            <artifactId>mybatis-spring</artifactId>
+            <version>3.0.3</version>
         </dependency>
     </dependencies>
 </project>

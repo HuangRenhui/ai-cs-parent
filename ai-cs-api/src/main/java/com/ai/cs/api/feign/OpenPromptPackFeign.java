@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 /**
  * 行业提示词包 Feign：对话主链路按 packCode 拉取人设/拒答，避免 Agent 写死电商话术。
  */
-@FeignClient(value = "ai-cs-open", url = "${feign.open.url:http://localhost:8086}", fallback = OpenPromptPackFeignFallback.class)
+@FeignClient(value = "ai-cs-open", contextId = "openPromptPackFeign", url = "${feign.open.url:http://localhost:8086}", fallback = OpenPromptPackFeignFallback.class)
 public interface OpenPromptPackFeign {
 
     /**

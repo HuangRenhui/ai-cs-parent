@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 /**
  * 会话服务 Feign 接口（由基础服务提供实现）：会话创建、消息落库、转人工、查询快照。
  */
-@FeignClient(value = "ai-cs-base-service", url = "${feign.base-service.url:http://localhost:8084}", fallback = SessionFeignFallback.class)
+@FeignClient(value = "ai-cs-base-service", contextId = "sessionFeign", url = "${feign.base-service.url:http://localhost:8084}", fallback = SessionFeignFallback.class)
 public interface SessionFeign {
 
     /** 确保会话存在（不存在则创建） */

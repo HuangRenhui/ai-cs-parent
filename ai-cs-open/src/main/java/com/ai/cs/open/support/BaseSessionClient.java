@@ -28,7 +28,11 @@ public class BaseSessionClient {
     @Resource
     private InternalAuthProperties internalAuthProperties;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate = new RestTemplate(
+            new org.springframework.http.client.SimpleClientHttpRequestFactory() {{
+                setConnectTimeout(800);
+                setReadTimeout(2000);
+            }});
 
     /**
      * 把 visitorRef 下 customerId=0 的会话挂到已登录客户（占位：不发请求）
