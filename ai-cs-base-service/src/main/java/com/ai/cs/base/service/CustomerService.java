@@ -125,10 +125,14 @@ public class CustomerService extends ServiceImpl<CustomerMapper, Customer> {
                 throw new BusinessException("该邮箱已存在");
             }
         }
-        if (customer.getId() == null) {
-            this.save(customer);
-        } else {
-            this.updateById(customer);
+        try {
+            if (customer.getId() == null) {
+                this.save(customer);
+            } else {
+                this.updateById(customer);
+            }
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            throw new BusinessException("该手机号已存在");
         }
     }
 }

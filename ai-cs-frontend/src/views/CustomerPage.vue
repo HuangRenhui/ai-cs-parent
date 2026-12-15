@@ -66,7 +66,7 @@
           <div class="table-actions">
             <TblAct act="detail" @click="showDetail(row)" />
             <TblAct act="edit" @click="openDialog(row)" />
-            <TblAct act="delete" @click="remove(row.id)" />
+            <TblAct act="delete" :disabled="removingId === row.id" @click="remove(row.id)" />
           </div>
         </template>
       </el-table-column>
@@ -290,11 +290,18 @@ const submit = async () => {
   }
 }
 
+const removingId = ref(null)
 const remove = async (id) => {
-  await ElMessageBox.confirm('确定删除该客户吗？', '提示', { type: 'warning' })
-  await deleteCustomer(id)
-  ElMessage.success('删除成功')
-  loadCustomers()
+  if (removingId.value !== null) return
+  removingId.value = id
+  try {
+    await ElMessageBox.confirm('确定删除该客户吗？', '提示', { type: 'warning' })
+    await deleteCustomer(id)
+    ElMessage.success('删除成功')
+    loadCustomers()
+  } finally {
+    removingId.value = null
+  }
 }
 
 /** 列表只给关键列，完整档案（会话数、工单数等）走详情接口拿 */
