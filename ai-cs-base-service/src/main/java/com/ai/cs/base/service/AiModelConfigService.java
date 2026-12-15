@@ -40,7 +40,7 @@ public class AiModelConfigService extends ServiceImpl<AiModelConfigMapper, AiMod
     private ModelRouter modelRouter;
 
     /** Redis 客户端，用于把模型注册表广播给各消费服务 */
-    @Resource
+    @Resource(name = "stringRedisTemplate")
     private StringRedisTemplate redisTemplate;
 
     @PostConstruct

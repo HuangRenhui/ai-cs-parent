@@ -2,6 +2,7 @@ package com.ai.cs.base.entity;
 
 import com.ai.cs.common.entity.BaseEntity;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -66,9 +67,11 @@ public class AiModelConfig extends BaseEntity {
     private BigDecimal dailyCostLimit;
 
     /** 输入单价(元/千token) */
+    @TableField("cost_per_1k_in")
     private BigDecimal costPer1kIn;
 
     /** 输出单价(元/千token) */
+    @TableField("cost_per_1k_out")
     private BigDecimal costPer1kOut;
 
     /** 是否启用 1是 0否 */
