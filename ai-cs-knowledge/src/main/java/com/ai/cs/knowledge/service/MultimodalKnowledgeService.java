@@ -197,8 +197,10 @@ public class MultimodalKnowledgeService extends ServiceImpl<MultimodalKnowledgeM
         if (modality != null && !modality.isEmpty()) {
             wrapper.eq(MultimodalKnowledge::getModality, modality);
         }
-        wrapper.last("LIMIT " + offset + "," + limit);
-        return knowledgeMapper.selectList(wrapper);
+        com.baomidou.mybatisplus.extension.plugins.pagination.Page<MultimodalKnowledge> page =
+                new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(
+                        offset / Math.max(limit, 1) + 1, Math.max(limit, 1), false);
+        return knowledgeMapper.selectPage(page, wrapper).getRecords();
     }
 
     /**

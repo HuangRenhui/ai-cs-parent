@@ -1,6 +1,7 @@
 package com.ai.cs.knowledge.controller;
 
 import com.ai.cs.common.result.Result;
+import com.ai.cs.common.util.ValidateUtil;
 import com.ai.cs.knowledge.entity.MultimodalKnowledge;
 import com.ai.cs.knowledge.service.HybridRetrievalService;
 import com.ai.cs.knowledge.service.MultimodalKnowledgeService;
@@ -8,6 +9,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Arrays;
@@ -21,6 +23,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/multimodal-knowledge")
 @RequiredArgsConstructor
+@Slf4j
 @Tag(name = "多模态知识库", description = "图片问答、音频问答、视频检索、混合模态检索")
 public class MultimodalKnowledgeController {
 
@@ -47,6 +50,7 @@ public class MultimodalKnowledgeController {
                     resourceId, resourcePath, title, description, analysis, keywords, tags);
             return Result.success(knowledge);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("图片知识入库失败");
         }
     }
@@ -69,6 +73,7 @@ public class MultimodalKnowledgeController {
                     resourceId, resourcePath, title, description, analysis, keywords, tags);
             return Result.success(knowledge);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("音频知识入库失败");
         }
     }
@@ -92,6 +97,7 @@ public class MultimodalKnowledgeController {
                     resourceId, resourcePath, title, description, analysis, keywords, tags, entities);
             return Result.success(knowledge);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("视频知识入库失败");
         }
     }
@@ -110,6 +116,7 @@ public class MultimodalKnowledgeController {
             String answer = knowledgeService.imageQa(question, imageResourceId);
             return Result.success(answer);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("图片问答失败");
         }
     }
@@ -126,6 +133,7 @@ public class MultimodalKnowledgeController {
             String answer = knowledgeService.audioQa(question, audioResourceId);
             return Result.success(answer);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("音频问答失败");
         }
     }
@@ -142,6 +150,7 @@ public class MultimodalKnowledgeController {
             String answer = knowledgeService.videoQa(question, videoResourceId);
             return Result.success(answer);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("视频问答失败");
         }
     }
@@ -157,6 +166,7 @@ public class MultimodalKnowledgeController {
             String answer = knowledgeService.mixedModalityQa(question);
             return Result.success(answer);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("混合模态问答失败");
         }
     }
@@ -178,6 +188,7 @@ public class MultimodalKnowledgeController {
                     hybridRetrievalService.hybridSearch(query, modalityList, topK);
             return Result.success(results);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("混合检索失败");
         }
     }
@@ -195,6 +206,7 @@ public class MultimodalKnowledgeController {
             String answer = hybridRetrievalService.multimodalChat(question, includeImages, includeAudios);
             return Result.success(answer);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("多模态问答失败");
         }
     }
@@ -214,6 +226,7 @@ public class MultimodalKnowledgeController {
                     hybridRetrievalService.crossModalSearch(query, sourceModality, targetModality, topK);
             return Result.success(results);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("跨模态搜索失败");
         }
     }
@@ -230,8 +243,11 @@ public class MultimodalKnowledgeController {
             @Parameter(description = "偏移量") @RequestParam(defaultValue = "0") int offset,
             @Parameter(description = "每页数量") @RequestParam(defaultValue = "20") int limit) {
         try {
-            return Result.success(knowledgeService.getAllKnowledge(modality, offset, limit));
+            int safeLimit = ValidateUtil.pageSize(limit);
+            int safeOffset = Math.max(0, offset);
+            return Result.success(knowledgeService.getAllKnowledge(modality, safeOffset, safeLimit));
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("获取知识列表失败");
         }
     }
@@ -254,6 +270,7 @@ public class MultimodalKnowledgeController {
             }
             return Result.success(knowledge);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("获取知识详情失败");
         }
     }
@@ -269,6 +286,7 @@ public class MultimodalKnowledgeController {
             boolean deleted = knowledgeService.deleteKnowledge(knowledgeId);
             return Result.success(deleted);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("删除知识条目失败");
         }
     }
@@ -288,6 +306,7 @@ public class MultimodalKnowledgeController {
             Map<String, Object> result = knowledgeService.analyzeVideo(videoPath, frameInterval, maxFrames);
             return Result.success(result);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("视频分析失败");
         }
     }
@@ -304,6 +323,7 @@ public class MultimodalKnowledgeController {
             Map<String, Object> stats = knowledgeService.getStatistics();
             return Result.success(stats);
         } catch (Exception e) {
+            log.warn("请求处理失败: {}", e.getMessage(), e);
             return Result.fail("获取统计信息失败");
         }
     }

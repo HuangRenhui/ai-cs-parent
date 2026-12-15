@@ -7,6 +7,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,6 +20,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/knowledge-enhanced")
 @RequiredArgsConstructor
+@Slf4j
 @Tag(name = "知识库增强功能", description = "知识库进一步增强功能API：3D模型、图谱推理、GraphRAG等")
 public class KnowledgeEnhancedController {
 
@@ -173,9 +175,16 @@ public class KnowledgeEnhancedController {
     @Operation(summary = "执行Cypher查询")
     public Result<List<Map<String, Object>>> executeCypher(
             @Parameter(description = "Cypher查询语句") @RequestParam String cypher) {
+        String upper = cypher == null ? "" : cypher.toUpperCase();
+        for (String banned : new String[]{"CREATE", "DELETE", "SET", "DROP", "MERGE", "REMOVE", "DETACH"}) {
+            if (upper.contains(banned)) {
+                return Result.fail("禁止执行写入类 Cypher 语句");
+            }
+        }
         try {
             return Result.success(neo4jService.executeCypher(cypher));
         } catch (Exception e) {
+            log.warn("Cypher查询失败: {}", cypher, e);
             return Result.fail("Cypher查询失败");
         }
     }
