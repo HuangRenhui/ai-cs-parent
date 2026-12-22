@@ -379,16 +379,14 @@ public class OpenPlatformService extends ServiceImpl<OpenToolMapper, OpenTool> {
     }
 
     /**
-     * 合并匿名会话到已登录客户（占位）
-     *
-     * <p>TODO 后续实现：按 visitorRef 调基础服务把历史会话的 customer_id 更新为正式客户 ID；
-     * 不能按 customerId=0 全表更新，否则会把其他匿名访客的会话并过来。合并失败不阻断 Widget 初始化。</p>
+     * 合并匿名会话到已登录客户：委托基础服务按 visitorRef 精确更新历史会话的 customer_id，
+     * 合并失败不阻断 Widget 初始化（降级逻辑在 BaseSessionClient 内）。
      *
      * @param visitorRef 访客标识
      * @param customerId 正式客户 ID
      */
     private void mergeAnonymousSessions(String visitorRef, Long customerId) {
-        log.info("[占位] 合并匿名会话 visitorRef={} customerId={}", visitorRef, customerId);
+        baseSessionClient.mergeAnonymous(visitorRef, customerId);
     }
 
     /**

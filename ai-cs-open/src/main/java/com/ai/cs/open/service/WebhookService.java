@@ -20,7 +20,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestTemplate;
 
@@ -138,23 +137,67 @@ public class WebhookService extends ServiceImpl<InboundWebhookMapper, InboundWeb
     }
 
     /**
-     * 验证入站 Webhook 请求的鉴权（占位）
+     * 验证入站 Webhook 请求的鉴权。
      *
-     * <p>TODO 后续实现：none 直接通过；signature 用 HMAC-SHA256 比对 X-Signature / X-Hub-Signature-256；
-     * token 校验 Bearer 或 X-Webhook-Token。配置中的 secret/token 需先解密。</p>
-     *
-     * <p><b>安全约定</b>：鉴权未实现期间**一律失败关闭**（返回 false → 调用方抛 401），
-     * 绝不默认放行。补实现时保持同样的失败关闭语义。</p>
+     * <p>按 authType 分支：none 直接通过；signature 对 raw body 计算 HMAC-SHA256 并常量时间比对
+     * X-Signature / X-Hub-Signature-256；token 比对 Authorization: Bearer 或 X-Webhook-Token。
+     * 配置缺失、解密失败或解析失败一律返回 false（失败关闭）。</p>
      *
      * @param webhook 入站配置
-     * @param headers 请求头
-     * @param body    请求体
-     * @return 占位恒返回 false（失败关闭）
+     * @param headers 请求头（大小写不敏感，内部归一为小写后查找）
+     * @param body    原始请求体（签名基于原始字节对应的字符串）
+     * @return 是否通过鉴权
      */
     public boolean validateInboundWebhookAuth(InboundWebhook webhook, Map<String, String> headers, String body) {
-        log.warn("[占位] 入站 Webhook 鉴权未实现，按失败关闭处理 eventType={}",
-                webhook == null ? null : webhook.getEventType());
-        return false;
+        if (webhook == null) {
+            return false;
+        }
+        Map<String, String> safeHeaders = headers == null ? Map.of() : headers;
+        String authType = StringUtils.hasText(webhook.getAuthType())
+                ? webhook.getAuthType().trim().toLowerCase() : "none";
+        try {
+            String config = decryptConfig(webhook.getAuthConfig());
+            switch (authType) {
+                case "none":
+                    return true;
+                case "signature": {
+                    String secret = secretOf(parseConfig(config));
+                    if (!StringUtils.hasText(secret) || body == null) {
+                        return false;
+                    }
+                    String expected = HmacSignUtil.hmacSha256Hex(secret, body);
+                    String sig1 = header(safeHeaders, "X-Signature", "x-signature");
+                    String sig2 = header(safeHeaders, "X-Hub-Signature-256", "x-hub-signature-256");
+                    String sig3 = header(safeHeaders, "X-Content-Signature", "x-content-signature");
+                    // 兼容 sha256= 前缀
+                    sig1 = stripPrefix(sig1);
+                    sig2 = stripPrefix(sig2);
+                    sig3 = stripPrefix(sig3);
+                    return HmacSignUtil.equalsQuietly(expected, sig1)
+                            || HmacSignUtil.equalsQuietly(expected, sig2)
+                            || HmacSignUtil.equalsQuietly(expected, sig3);
+                }
+                case "token": {
+                    String token = tokenOf(parseConfig(config));
+                    if (!StringUtils.hasText(token)) {
+                        return false;
+                    }
+                    String bearer = header(safeHeaders, "Authorization", "authorization");
+                    String bearerValue = StringUtils.hasText(bearer) && bearer.regionMatches(true, 0, "Bearer ", 0, 7)
+                            ? bearer.substring(7).trim() : null;
+                    String customToken = header(safeHeaders, "X-Webhook-Token", "x-webhook-token");
+                    return HmacSignUtil.equalsQuietly(token, bearerValue)
+                            || HmacSignUtil.equalsQuietly(token, customToken);
+                }
+                default:
+                    log.warn("入站 Webhook 未知鉴权类型 authType={}，失败关闭", authType);
+                    return false;
+            }
+        } catch (Exception e) {
+            log.warn("入站 Webhook 鉴权处理失败，失败关闭 eventType={}: {}",
+                    webhook.getEventType(), e.getMessage());
+            return false;
+        }
     }
 
     // ==================== 出站 Webhook ====================
@@ -231,19 +274,161 @@ public class WebhookService extends ServiceImpl<InboundWebhookMapper, InboundWeb
     }
 
     /**
-     * 触发出站 Webhook，向订阅方推送事件（占位）
+     * 触发出站 Webhook，向订阅方推送事件。
      *
-     * <p>TODO 后续实现：按事件类型查启用的出站配置；推送前校验回调 URL 安全性，并使用禁止重定向的
-     * 客户端（防 302 跳内网绕过 SSRF）；signature 类型写 X-Signature 的 HMAC，token 类型写 Bearer；
-     * 失败只记日志，不抛给调用方。</p>
+     * <p>按事件类型查启用配置；每条先用 {@code ConnectorUrlGuard} 复校 URL 防 SSRF，
+     * 再用禁止重定向的客户端 POST JSON（防 302 跳内网）；signature 写 X-Signature 的 HMAC，
+     * token 写 Authorization: Bearer。单条失败只记日志，不抛给调用方、不影响其余订阅方。</p>
      *
      * @param eventType  事件类型
      * @param tenantCode 租户编码，为空时按 default 处理
      * @param payload    事件负载
      */
-    @Transactional
     public void triggerOutboundWebhook(String eventType, String tenantCode, Map<String, Object> payload) {
-        log.info("[占位] 触发出站 Webhook eventType={} tenantCode={}", eventType, tenantCode);
+        if (!StringUtils.hasText(eventType)) {
+            return;
+        }
+        String tenant = StringUtils.hasText(tenantCode) ? tenantCode.trim() : "default";
+        List<OutboundWebhook> hooks = listOutboundWebhooksByEventType(eventType, tenant);
+        if (hooks == null || hooks.isEmpty()) {
+            return;
+        }
+        String body = JSON.toJSONString(payload == null ? Map.of() : payload);
+        for (OutboundWebhook hook : hooks) {
+            try {
+                ConnectorUrlGuard.assertSafe(hook.getCallbackUrl(), hook.getTenantCode());
+                HttpHeaders headers = new HttpHeaders();
+                headers.setContentType(MediaType.APPLICATION_JSON);
+                applyOutboundAuth(headers, hook, body);
+                RestTemplate client = noRedirectClient();
+                ResponseEntity<String> response = client.exchange(
+                        hook.getCallbackUrl(), HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+                if (response.getStatusCode().is2xxSuccessful()) {
+                    log.info("出站 Webhook 推送成功 eventType={} hookId={}", eventType, hook.getId());
+                } else {
+                    log.warn("出站 Webhook 推送返回非2xx eventType={} hookId={} status={}",
+                            eventType, hook.getId(), response.getStatusCode().value());
+                }
+            } catch (Exception e) {
+                log.warn("出站 Webhook 推送失败 eventType={} hookId={}: {}",
+                        eventType, hook.getId(), e.getMessage());
+            }
+        }
+    }
+
+    /** 按 authType 给出站请求加鉴权头 */
+    private void applyOutboundAuth(HttpHeaders headers, OutboundWebhook hook, String body) {
+        String authType = StringUtils.hasText(hook.getAuthType())
+                ? hook.getAuthType().trim().toLowerCase() : "none";
+        if ("none".equals(authType)) {
+            return;
+        }
+        String config = decryptConfig(hook.getAuthConfig());
+        JSONObject json = parseConfig(config);
+        if (json == null) {
+            return;
+        }
+        if ("signature".equals(authType)) {
+            String secret = secretOf(json);
+            if (StringUtils.hasText(secret)) {
+                headers.set("X-Signature", HmacSignUtil.hmacSha256Hex(secret, body));
+            }
+        } else if ("token".equals(authType)) {
+            String token = tokenOf(json);
+            if (StringUtils.hasText(token)) {
+                headers.set(HttpHeaders.AUTHORIZATION, "Bearer " + token);
+            }
+        }
+    }
+
+    /** 禁止自动重定向的 RestTemplate，防止 302 跳内网绕过 SSRF 校验 */
+    private RestTemplate noRedirectClient() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory() {
+            @Override
+            protected void prepareConnection(java.net.HttpURLConnection connection, String httpMethod) throws java.io.IOException {
+                super.prepareConnection(connection, httpMethod);
+                connection.setInstanceFollowRedirects(false);
+            }
+        };
+        factory.setConnectTimeout(800);
+        factory.setReadTimeout(3000);
+        return new RestTemplate(factory);
+    }
+
+    /** 解密 authConfig（加密串原样存库，解密失败返回 null） */
+    private String decryptConfig(String cipherText) {
+        if (!StringUtils.hasText(cipherText)) {
+            return null;
+        }
+        try {
+            return SecretCipherUtil.decrypt(cipherText);
+        } catch (Exception e) {
+            log.warn("Webhook authConfig 解密失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 解析 authConfig JSON；非 JSON 明文按历史兼容口径回退为 secret */
+    private JSONObject parseConfig(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            JSONObject obj = JSON.parseObject(json);
+            if (obj != null) {
+                return obj;
+            }
+        } catch (Exception ignored) {
+            // 非 JSON：兼容历史明文密钥
+        }
+        JSONObject fallback = new JSONObject();
+        fallback.put("secret", json.trim());
+        return fallback;
+    }
+
+    /** 读取密钥：secret 为空时回退 token（兼容历史配置字段互换） */
+    private String secretOf(JSONObject json) {
+        if (json == null) {
+            return null;
+        }
+        String secret = json.getString("secret");
+        return StringUtils.hasText(secret) ? secret : json.getString("token");
+    }
+
+    /** 读取令牌：token 为空时回退 secret */
+    private String tokenOf(JSONObject json) {
+        if (json == null) {
+            return null;
+        }
+        String token = json.getString("token");
+        return StringUtils.hasText(token) ? token : json.getString("secret");
+    }
+
+    /** 大小写容错读取请求头：先把所有 key 归一为小写再查 */
+    private String header(Map<String, String> headers, String primary, String lower) {
+        if (headers == null || headers.isEmpty()) {
+            return null;
+        }
+        String direct = headers.get(primary);
+        if (direct != null) {
+            return direct;
+        }
+        String targetKey = (primary != null ? primary : lower).toLowerCase();
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() != null && targetKey.equals(entry.getKey().toLowerCase())) {
+                return entry.getValue();
+            }
+        }
+        return headers.get(lower);
+    }
+
+    /** 去掉签名值的 sha256= 前缀 */
+    private String stripPrefix(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.regionMatches(true, 0, "sha256=", 0, 7) ? trimmed.substring(7) : trimmed;
     }
 
     /** 加密 authConfig 后回写，避免明文落库 */
