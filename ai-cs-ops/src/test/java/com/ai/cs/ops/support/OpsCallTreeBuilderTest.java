@@ -1,6 +1,7 @@
 package com.ai.cs.ops.support;
 
 import com.ai.cs.ops.dto.OpsLogEntryVO;
+import com.ai.cs.ops.dto.OpsTraceSpanVO;
 import com.ai.cs.ops.dto.OpsTraceVO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -8,38 +9,63 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 调用树聚合（占位态）：聚合未实现期间，必须保证返回结构完整、不抛异常。
- * 待 {@link OpsCallTreeBuilder} 补齐实现后，本用例应改回「按服务/类/方法分层 + 补耗时」的真实断言。
- */
-@DisplayName("OpsCallTreeBuilder 调用树（占位）")
+@DisplayName("OpsCallTreeBuilder 调用树")
 class OpsCallTreeBuilderTest {
 
     @Test
-    @DisplayName("占位：fromLogs 回填 traceId，步骤为空并给出固定文案")
-    void fromLogsReturnsEmptyPlaceholder() {
-        OpsTraceVO trace = OpsCallTreeBuilder.fromLogs("tr-1", List.of(log("ai-cs-agent", "com.ai.cs.aiagent.service.AiAgentService")));
+    @DisplayName("fromLogs 聚合成服务→类→方法三层树，带耗时与排障提示")
+    void fromLogsBuildsTree() {
+        OpsLogEntryVO a = log("tr-1", "gateway", "com.ai.cs.gateway.AuthFilter", "doFilter",
+                "2026-12-17 10:00:00.000", 120L, "INFO", "进入网关");
+        OpsLogEntryVO b = log("tr-1", "ai-cs-agent", "com.ai.cs.aiagent.service.AiAgentService", "chatDetail",
+                "2026-12-17 10:00:00.120", 880L, "ERROR", "调用下游 timeout");
+
+        OpsTraceVO trace = OpsCallTreeBuilder.fromLogs("tr-1", List.of(a, b));
+
         assertEquals("tr-1", trace.getTraceId());
-        assertTrue(trace.getSpans().isEmpty());
-        assertEquals("暂无调用步骤", trace.getShareText());
+        assertEquals("2026-12-17 10:00:00.000", trace.getStartTime());
+        assertEquals("2026-12-17 10:00:00.120", trace.getEndTime());
+        assertEquals(2, trace.getSpans().size());
+        assertEquals(2, trace.getSpanCount());
+        OpsTraceSpanVO agent = trace.getSpans().get(1);
+        assertEquals("ai-cs-agent", agent.getService());
+        assertEquals("service", agent.getNodeType());
+        OpsTraceSpanVO cls = agent.getChildren().get(0);
+        assertEquals("AiAgentService", cls.getName());
+        OpsTraceSpanVO method = cls.getChildren().get(0);
+        assertEquals("chatDetail", method.getMethodName());
+        assertEquals("ERROR", method.getLevel());
+        assertTrue(method.getAnalysis().contains("timeout"));
+        assertNotNull(trace.getShareText());
+        assertTrue(trace.getShareText().contains("链路 tr-1"));
     }
 
     @Test
-    @DisplayName("占位：groupByTrace 返回空集合")
-    void groupByTraceReturnsEmpty() {
-        assertTrue(OpsCallTreeBuilder.groupByTrace(List.of(log("gateway", "A"))).isEmpty());
+    @DisplayName("groupByTrace 按 traceId 分组，空 traceId 归入一组")
+    void groupByTraceGroupsCorrectly() {
+        List<OpsTraceVO> traces = OpsCallTreeBuilder.groupByTrace(List.of(
+                log("tr-a", "gateway", "A", "m1", "2026-12-17 10:00:00.000", 10L, "INFO", "x"),
+                log("tr-b", "open", "B", "m2", "2026-12-17 10:00:00.010", 10L, "INFO", "y"),
+                log("tr-a", "agent", "C", "m3", "2026-12-17 10:00:00.020", 10L, "INFO", "z"),
+                log("", "job", "D", "m4", "2026-12-17 10:00:00.030", 10L, "INFO", "w")));
+        assertEquals(3, traces.size());
+        assertEquals("tr-a", traces.get(0).getTraceId());
+        assertEquals(2, traces.get(0).getSpanCount());
+        assertEquals(1, traces.get(2).getSpanCount());
     }
 
     @Test
-    @DisplayName("占位：fillDurations 不改动 durationMs")
-    void fillDurationsKeepsOriginalValue() {
-        OpsLogEntryVO row = log("gateway", "A");
-        row.setDurationMs(null);
-        OpsCallTreeBuilder.fillDurations(List.of(row));
-        assertNull(row.getDurationMs());
+    @DisplayName("fillDurations 用相邻时间戳补齐缺失耗时")
+    void fillDurationsFillsFromTimestamp() {
+        OpsLogEntryVO first = log("tr-1", "gateway", "A", "m1", "2026-12-17 10:00:00.000", null, "INFO", "x");
+        OpsLogEntryVO second = log("tr-1", "agent", "B", "m2", "2026-12-17 10:00:00.350", null, "INFO", "y");
+        OpsCallTreeBuilder.fillDurations(List.of(first, second));
+        assertEquals(350L, first.getDurationMs());
+        assertEquals(null, second.getDurationMs());
     }
 
     @Test
@@ -51,10 +77,17 @@ class OpsCallTreeBuilderTest {
         assertEquals("1.50 秒", OpsCallTreeBuilder.formatDuration(1500L));
     }
 
-    private static OpsLogEntryVO log(String service, String cls) {
+    private static OpsLogEntryVO log(String traceId, String service, String cls, String method,
+                                     String ts, Long duration, String level, String message) {
         OpsLogEntryVO row = new OpsLogEntryVO();
+        row.setTraceId(traceId);
         row.setService(service);
         row.setClassName(cls);
+        row.setMethodName(method);
+        row.setTimestamp(ts);
+        row.setDurationMs(duration);
+        row.setLevel(level);
+        row.setMessage(message);
         return row;
     }
 }

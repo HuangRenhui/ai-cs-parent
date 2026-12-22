@@ -77,15 +77,15 @@ public class OperationLogService extends ServiceImpl<OperationLogMapper, Operati
     }
 
     /**
-     * 按时间窗口汇总请求量、来源 IP 和模块分布（占位）
+     * 按时间窗口汇总请求量、来源 IP 和模块分布。
      *
-     * <p>TODO 后续实现：开始时间为空时默认近 7 天，并用 {@code SuperAdminAccess.clampBegin} 按角色裁剪
-     * （非超管只能看近一个月），然后按窗口查审计记录（一次最多读 ANALYSIS_LIMIT 条，避免把全表拉进内存），
+     * <p>开始时间为空时默认近 7 天，并用 {@code SuperAdminAccess.clampBegin} 按角色裁剪
+     * （非超管只能看近一个月），然后按窗口查审计记录（最多 {@link #ANALYSIS_LIMIT} 条），
      * 交给 {@code AccessAnalysisSupport} 聚合出趋势、IP 排行与模块分布。</p>
      *
      * @param beginTime 窗口起点，空则近 7 天
      * @param endTime   窗口终点，空则不限制
-     * @return 占位返回空分析结果
+     * @return 聚合分析结果
      */
     public AccessAnalysisDTO analyze(LocalDateTime beginTime, LocalDateTime endTime) {
         boolean superAdmin = currentUserIsSuperAdmin();
@@ -94,7 +94,17 @@ public class OperationLogService extends ServiceImpl<OperationLogMapper, Operati
         if (SuperAdminAccess.outOfViewWindow(superAdmin, now, endTime)) {
             return new AccessAnalysisDTO();
         }
-        return AccessAnalysisSupport.from(List.of());
+        LocalDateTime from = SuperAdminAccess.clampBegin(superAdmin, now,
+                beginTime == null ? now.minusDays(7) : beginTime);
+        LambdaQueryWrapper<OperationLog> wrapper = new LambdaQueryWrapper<>();
+        if (from != null) {
+            wrapper.ge(OperationLog::getCreateTime, from);
+        }
+        if (endTime != null) {
+            wrapper.le(OperationLog::getCreateTime, endTime);
+        }
+        wrapper.orderByDesc(OperationLog::getCreateTime).last("LIMIT " + ANALYSIS_LIMIT);
+        return AccessAnalysisSupport.from(this.list(wrapper));
     }
 
     /**

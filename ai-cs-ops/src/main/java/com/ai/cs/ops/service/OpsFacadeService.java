@@ -10,6 +10,8 @@ import com.ai.cs.ops.dto.OpsOverviewVO;
 import com.ai.cs.ops.dto.OpsTracePageVO;
 import com.ai.cs.ops.dto.OpsTraceVO;
 import com.ai.cs.ops.query.FileLogQueryAdapter;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import com.ai.cs.ops.query.FileTraceQueryAdapter;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
@@ -25,8 +27,8 @@ import java.util.Map;
  * 运营门面服务：聚合健康探测、日志/链路查询与告警计算，
  * 为运营控制器提供统一入口，并负责向告警存储注入模型失败指标数据源。
  *
- * <p>本类自身只做聚合与委托；被委托的探测、日志检索、调用树聚合已为占位实现，
- * 因此总览/日志/链路数据当前均为空。</p>
+ * <p>本类自身只做聚合与委托；健康探测、日志检索、调用树聚合与告警事件计算已在各实现类中落地，
+ * 模型失败次数从基础服务实时拉取（失败降级为 0）。</p>
  */
 @Slf4j
 @Service
@@ -60,15 +62,28 @@ public class OpsFacadeService {
     }
 
     /**
-     * 从基础服务拉取近 5 分钟模型调用失败次数（占位）。
+     * 从基础服务拉取近 5 分钟模型调用失败次数。
      *
-     * <p>TODO 后续实现：请求 {@code {base-service-url}/system/ai-model/usage/recent-fail?minutes=5}，
-     * 取响应 {@code data} 字段返回；查询失败时返回 0，不阻塞告警主流程。
-     * 当前恒返回 0，因此「模型连续失败」告警规则不会触发。</p>
+     * <p>请求 {@code {base-service-url}/system/ai-model/usage/recent-fail?minutes=5}，
+     * 取响应 {@code data} 字段；查询失败、非 200 或字段非法时返回 0，不阻塞告警主流程。</p>
      */
     private Long queryModelFailCount() {
-        log.warn("[占位] 模型调用失败次数查询未实现，恒返回 0；模型连续失败告警不会触发");
-        return 0L;
+        try {
+            String body = restTemplate.getForObject(
+                    baseServiceUrl + "/system/ai-model/usage/recent-fail?minutes=5", String.class);
+            if (body == null) {
+                return 0L;
+            }
+            JSONObject result = JSON.parseObject(body);
+            if (result.getIntValue("code") != 200) {
+                return 0L;
+            }
+            Object data = result.get("data");
+            return data instanceof Number ? ((Number) data).longValue() : 0L;
+        } catch (Exception e) {
+            log.warn("查询模型失败次数失败，降级为 0: {}", e.getMessage());
+            return 0L;
+        }
     }
 
     /**

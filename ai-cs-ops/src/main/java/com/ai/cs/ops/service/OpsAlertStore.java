@@ -7,6 +7,8 @@ import com.ai.cs.ops.dto.OpsHealthItemVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,12 +19,17 @@ import java.util.function.Supplier;
  * 告警规则与事件存储（内存实现，重启后规则改动丢失）。
  * 内置 4 条规则：服务不可达、模型连续失败默认启用；工具失败率、WebSocket 断开待接指标后端后生效。
  *
- * <p>事件计算已为占位实现：{@link #snapshot} 恒返回空事件列表，
- * 因此告警页当前只有规则、没有触发中的事件。</p>
+ * <p>事件按规则启停实时计算：{@code service.down} 对每个探测为 DOWN 的服务生成一条 FIRING 事件，
+ * {@code llm.consecutive.fail} 在近 5 分钟模型失败次数达阈值时生成一条 FIRING 事件。
+ * 后两条规则需要指标后端，仍不会产生事件。</p>
  */
 @Slf4j
 @Component
 public class OpsAlertStore {
+
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** 模型近 5 分钟失败次数达到该值即触发「模型连续失败」告警 */
+    private static final long MODEL_FAIL_THRESHOLD = 5L;
 
     /** 规则表：code → 规则，LinkedHashMap 保证展示顺序固定 */
     private final Map<String, OpsAlertRuleVO> rules = new LinkedHashMap<>();
@@ -78,19 +85,58 @@ public class OpsAlertStore {
     }
 
     /**
-     * 实时计算触发中的告警事件（占位：恒返回空集合）。
-     *
-     * <p>TODO 后续实现：
+     * 实时计算触发中的告警事件。仅对已启用的规则生成 FIRING 事件：
      * <ul>
-     *   <li>{@code service.down}：健康探测结果中状态为 DOWN 的服务各生成一条 FIRING 事件；</li>
-     *   <li>{@code llm.consecutive.fail}：通过 {@link #modelFailCountSupplier} 取近 5 分钟失败次数，
-     *       达到阈值 5 次生成一条 FIRING 事件。</li>
+     *   <li>{@code service.down}：健康探测中状态为 DOWN 的服务各生成一条；</li>
+     *   <li>{@code llm.consecutive.fail}：{@link #modelFailCountSupplier} 取近 5 分钟失败次数，
+     *       达到 {@link #MODEL_FAIL_THRESHOLD} 时生成一条。</li>
      * </ul>
-     * 当前不生成任何事件；另注意健康探测与模型失败次数数据源本身也处于占位态。</p>
+     * 数据源不可用时静默降级（不生成事件），不影响告警页其余内容。
      */
     private List<OpsAlertEventVO> liveEvents(List<OpsHealthItemVO> health) {
-        log.info("[占位] 告警事件实时计算未实现，返回空事件列表");
-        return List.of();
+        List<OpsAlertEventVO> events = new ArrayList<>();
+        String now = LocalDateTime.now().format(TIME);
+        if (isEnabled("service.down") && health != null) {
+            for (OpsHealthItemVO item : health) {
+                if (item != null && "DOWN".equalsIgnoreCase(item.getStatus())) {
+                    events.add(event("service.down", "服务不可达",
+                            "服务 " + item.getName() + " 健康探测失败（" + nullToEmpty(item.getMessage()) + "）", now));
+                }
+            }
+        }
+        if (isEnabled("llm.consecutive.fail") && modelFailCountSupplier != null) {
+            long failures;
+            try {
+                failures = modelFailCountSupplier.get();
+            } catch (Exception e) {
+                log.warn("读取模型失败次数失败，跳过该告警: {}", e.getMessage());
+                failures = 0;
+            }
+            if (failures >= MODEL_FAIL_THRESHOLD) {
+                events.add(event("llm.consecutive.fail", "模型连续失败",
+                        "近 5 分钟模型调用失败 " + failures + " 次（阈值 " + MODEL_FAIL_THRESHOLD + "）", now));
+            }
+        }
+        return events;
+    }
+
+    private boolean isEnabled(String code) {
+        OpsAlertRuleVO rule = rules.get(code);
+        return rule != null && !Integer.valueOf(0).equals(rule.getEnabled());
+    }
+
+    private OpsAlertEventVO event(String ruleCode, String title, String message, String now) {
+        OpsAlertEventVO event = new OpsAlertEventVO();
+        event.setRuleCode(ruleCode);
+        event.setTitle(title);
+        event.setStatus("FIRING");
+        event.setMessage(message);
+        event.setTime(now);
+        return event;
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 
     /**
