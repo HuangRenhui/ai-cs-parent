@@ -7,7 +7,11 @@ import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
+
+import java.util.List;
+import java.util.Map;
 
 /**
  * 知识库 Feign 接口，路径与 FaqController 一致。
@@ -35,4 +39,12 @@ public interface KnowledgeFeign {
     /** 按 ID 补录向量（对账用） */
     @PostMapping("/knowledge/vectorize/{id}")
     Result<String> vectorizeById(@PathVariable("id") Long id);
+
+    /**
+     * 批量查询 FAQ 向量化状态（对账用）。返回 available 与已向量化的 FAQ id 集合；
+     * 无 JWT 的内部调用由 tenantCode 参数指定租户。
+     */
+    @PostMapping("/knowledge/vectorize/status")
+    Result<Map<String, Object>> vectorizeStatus(@RequestParam(value = "tenantCode", required = false) String tenantCode,
+                                                @RequestBody List<Long> ids);
 }

@@ -6,6 +6,9 @@ import com.ai.cs.common.result.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * 知识库 Feign 降级
  */
@@ -38,6 +41,13 @@ public class KnowledgeFeignFallback implements KnowledgeFeign {
     @Override
     public Result<String> vectorizeById(Long id) {
         log.error("知识库向量补录失败 id={}，触发熔断降级", id);
+        return Result.fail(503, "知识库服务暂时不可用，请稍后重试");
+    }
+
+    /** 降级：向量化状态查询失败返回 available=false，对账据此跳过本轮避免误补录 */
+    @Override
+    public Result<Map<String, Object>> vectorizeStatus(String tenantCode, List<Long> ids) {
+        log.error("知识库向量化状态查询失败 tenant={} count={}，触发熔断降级", tenantCode, ids == null ? 0 : ids.size());
         return Result.fail(503, "知识库服务暂时不可用，请稍后重试");
     }
 }
