@@ -45,17 +45,17 @@ class OpsCallTreeBuilderTest {
     }
 
     @Test
-    @DisplayName("groupByTrace 按 traceId 分组，空 traceId 归入一组")
+    @DisplayName("groupByTrace 按 traceId 分组，跳过空 traceId，最新链路排前")
     void groupByTraceGroupsCorrectly() {
         List<OpsTraceVO> traces = OpsCallTreeBuilder.groupByTrace(List.of(
                 log("tr-a", "gateway", "A", "m1", "2026-12-17 10:00:00.000", 10L, "INFO", "x"),
                 log("tr-b", "open", "B", "m2", "2026-12-17 10:00:00.010", 10L, "INFO", "y"),
                 log("tr-a", "agent", "C", "m3", "2026-12-17 10:00:00.020", 10L, "INFO", "z"),
                 log("", "job", "D", "m4", "2026-12-17 10:00:00.030", 10L, "INFO", "w")));
-        assertEquals(3, traces.size());
-        assertEquals("tr-a", traces.get(0).getTraceId());
-        assertEquals(2, traces.get(0).getSpanCount());
-        assertEquals(1, traces.get(2).getSpanCount());
+        assertEquals(2, traces.size());
+        assertEquals("tr-b", traces.get(0).getTraceId()); // 最新链路排前
+        assertEquals("tr-a", traces.get(1).getTraceId());
+        assertEquals(2, traces.get(1).getSpanCount());
     }
 
     @Test

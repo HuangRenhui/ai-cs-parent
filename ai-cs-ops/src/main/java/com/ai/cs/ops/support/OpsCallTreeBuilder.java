@@ -36,14 +36,12 @@ public class OpsCallTreeBuilder {
     private static final Pattern METHOD = Pattern.compile("([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(");
     /** 超过该耗时视为慢调用（毫秒） */
     private static final long SLOW_MS = 1000L;
-    /** 无 traceId 的日志归到该组，便于在链路页集中查看 */
-    private static final String NO_TRACE = "(无traceId)";
 
     private OpsCallTreeBuilder() {
     }
 
     /**
-     * 按 traceId 把日志聚合为多条链路（无 traceId 的归到一组）。
+     * 按 traceId 把日志聚合为多条链路（无 traceId 的不成链，跳过），按开始时间降序，最新链路排前。
      */
     public static List<OpsTraceVO> groupByTrace(List<OpsLogEntryVO> logs) {
         if (logs == null || logs.isEmpty()) {
@@ -51,15 +49,17 @@ public class OpsCallTreeBuilder {
         }
         Map<String, List<OpsLogEntryVO>> groups = new LinkedHashMap<>();
         for (OpsLogEntryVO entry : logs) {
-            String key = entry != null && StringUtils.hasText(entry.getTraceId())
-                    ? entry.getTraceId().trim() : NO_TRACE;
-            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(entry);
+            if (entry == null || !StringUtils.hasText(entry.getTraceId())) {
+                continue;
+            }
+            groups.computeIfAbsent(entry.getTraceId().trim(), k -> new ArrayList<>()).add(entry);
         }
         List<OpsTraceVO> traces = new ArrayList<>();
         for (Map.Entry<String, List<OpsLogEntryVO>> group : groups.entrySet()) {
-            String traceId = NO_TRACE.equals(group.getKey()) ? "" : group.getKey();
-            traces.add(fromLogs(traceId, group.getValue()));
+            traces.add(fromLogs(group.getKey(), group.getValue()));
         }
+        traces.sort(Comparator.comparing(OpsTraceVO::getStartTime,
+                Comparator.nullsLast(Comparator.reverseOrder())));
         return traces;
     }
 
@@ -79,10 +79,16 @@ public class OpsCallTreeBuilder {
                 Comparator.nullsLast(Comparator.naturalOrder())));
         fillDurations(sorted);
 
+        String requestId = null;
         for (OpsLogEntryVO entry : sorted) {
-            if (entry != null && StringUtils.hasText(entry.getSessionId())) {
+            if (entry == null) {
+                continue;
+            }
+            if (!StringUtils.hasText(trace.getSessionId()) && StringUtils.hasText(entry.getSessionId())) {
                 trace.setSessionId(entry.getSessionId());
-                break;
+            }
+            if (!StringUtils.hasText(requestId) && StringUtils.hasText(entry.getRequestId())) {
+                requestId = entry.getRequestId();
             }
         }
         trace.setStartTime(firstTimestamp(sorted));
@@ -131,7 +137,7 @@ public class OpsCallTreeBuilder {
         }
         trace.setSpans(roots);
         trace.setSpanCount(countMethods(roots));
-        trace.setShareText(shareText(trace, null));
+        trace.setShareText(shareText(trace, requestId));
         return trace;
     }
 
@@ -404,7 +410,7 @@ public class OpsCallTreeBuilder {
     }
 
     private static int levelRank(String level) {
-        if ("ERROR".equalsIgnoreCase(level)) return 3;
+        if ("ERROR".equalsIgnoreCase(level) || "FATAL".equalsIgnoreCase(level)) return 3;
         if ("WARN".equalsIgnoreCase(level)) return 2;
         if ("INFO".equalsIgnoreCase(level)) return 1;
         return 0;

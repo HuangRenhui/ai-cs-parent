@@ -5,6 +5,7 @@ import com.ai.cs.ops.dto.OpsLogEntryVO;
 import com.ai.cs.ops.dto.OpsLogPageVO;
 import com.ai.cs.ops.dto.OpsLogQuery;
 import com.ai.cs.ops.service.LogRedactor;
+import com.ai.cs.ops.support.OpsCallTreeBuilder;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import jakarta.annotation.Resource;
@@ -107,6 +108,8 @@ public class FileLogQueryAdapter implements LogQueryAdapter {
         }
         hits.sort(Comparator.comparing(OpsLogEntryVO::getTimestamp,
                 Comparator.nullsLast(Comparator.naturalOrder())));
+        // 按相邻日志时间补齐缺失的每步耗时
+        OpsCallTreeBuilder.fillDurations(hits);
         return hits;
     }
 
@@ -272,7 +275,7 @@ public class FileLogQueryAdapter implements LogQueryAdapter {
         return entry;
     }
 
-    /** 按查询条件过滤（模糊字段大小写不敏感，level 精确，keyword 匹配 message/logger） */
+    /** 按查询条件过滤（模糊字段大小写不敏感，level 精确，keyword 匹配 message/logger/className/methodName） */
     private List<OpsLogEntryVO> filter(List<OpsLogEntryVO> rows, OpsLogQuery query) {
         List<OpsLogEntryVO> out = new ArrayList<>();
         String keyword = StringUtils.hasText(query.getKeyword())
@@ -286,9 +289,12 @@ public class FileLogQueryAdapter implements LogQueryAdapter {
             if (StringUtils.hasText(query.getLevel())
                     && !query.getLevel().trim().equalsIgnoreCase(e.getLevel())) continue;
             if (keyword != null) {
-                String message = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
-                String logger = e.getLogger() == null ? "" : e.getLogger().toLowerCase(Locale.ROOT);
-                if (!message.contains(keyword) && !logger.contains(keyword)) continue;
+                String message = lower(e.getMessage());
+                String logger = lower(e.getLogger());
+                String className = lower(e.getClassName());
+                String methodName = lower(e.getMethodName());
+                if (!message.contains(keyword) && !logger.contains(keyword)
+                        && !className.contains(keyword) && !methodName.contains(keyword)) continue;
             }
             if (!inRange(e.getTimestamp(), query.getFrom(), query.getTo())) continue;
             out.add(e);
@@ -304,6 +310,10 @@ public class FileLogQueryAdapter implements LogQueryAdapter {
             return false;
         }
         return value.toLowerCase(Locale.ROOT).contains(expected.trim().toLowerCase(Locale.ROOT));
+    }
+
+    private String lower(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT);
     }
 
     private boolean inRange(String ts, String from, String to) {
