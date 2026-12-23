@@ -72,7 +72,7 @@ public class ModelUsageConsumeTask {
         if (!consumeEnabled) {
             return;
         }
-        if (!jobLockService.tryLock(LOCK_KEY, Duration.ofSeconds(30))) {
+        if (!jobLockService.tryLock(LOCK_KEY, Duration.ofMinutes(1))) {
             return;
         }
         try {
@@ -98,13 +98,15 @@ public class ModelUsageConsumeTask {
                 }
             }
             log.debug("模型用量消费完成 读取={} 落库={} 失败={}", records.size(), inserted, failed);
-            if (inserted > 0 || failed > 0) {
-                alertIfTooManyFailures();
-            }
         } catch (Exception e) {
             log.warn("模型用量消费任务异常: {}", e.getMessage(), e);
         } finally {
-            jobLockService.unlock(LOCK_KEY);
+            try {
+                // 每轮无条件复核近 5 分钟失败数（含空消费轮次），避免持续超限无人告警
+                alertIfTooManyFailures();
+            } finally {
+                jobLockService.unlock(LOCK_KEY);
+            }
         }
     }
 

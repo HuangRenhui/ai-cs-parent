@@ -11,7 +11,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -90,7 +89,14 @@ public class KnowledgeVectorReconcileJob {
                         continue;
                     }
                     Object raw = statusResult.getData().get("vectorizedIds");
-                    List<?> vectorized = raw instanceof List ? (List<?>) raw : Collections.emptyList();
+                    // vectorizedIds 缺失/类型异常视为状态未知，禁止当空集全量补录（否则打满 embed 配额）
+                    if (!(raw instanceof List)) {
+                        log.warn("向量化状态缺少 vectorizedIds，状态未知跳过本批 tenant={} offset={}", tenant, offset);
+                        failed += ids.size();
+                        offset += BATCH;
+                        continue;
+                    }
+                    List<?> vectorized = (List<?>) raw;
                     for (Long id : ids) {
                         if (containsId(vectorized, id)) {
                             continue;

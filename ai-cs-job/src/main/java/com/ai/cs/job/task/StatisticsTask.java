@@ -11,8 +11,8 @@ import jakarta.annotation.Resource;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.function.Supplier;
 
 /**
  * 数据统计定时任务：按小时/按天汇总会话、工单、客户与坐席数据，写入 cs_statistics。
@@ -64,14 +64,14 @@ public class StatisticsTask {
             LocalDateTime hourEnd = hourStart.plusHours(1);
             String hourKey = hourStart.format(HOUR_FMT);
             LocalDate statDate = hourStart.toLocalDate();
-            upsert(statDate, "chat", "sessions_hour_" + hourKey,
-                    countBetween("SELECT COUNT(*) FROM cs_chat_session WHERE create_time>=? AND create_time<?", hourStart, hourEnd),
+            safeUpsert(statDate, "chat", "sessions_hour_" + hourKey,
+                    () -> countBetween("SELECT COUNT(*) FROM cs_chat_session WHERE create_time>=? AND create_time<?", hourStart, hourEnd),
                     "每小时新增会话数 " + hourKey + "时");
-            upsert(statDate, "workorder", "orders_hour_" + hourKey,
-                    countBetween("SELECT COUNT(*) FROM cs_work_order WHERE create_time>=? AND create_time<?", hourStart, hourEnd),
+            safeUpsert(statDate, "workorder", "orders_hour_" + hourKey,
+                    () -> countBetween("SELECT COUNT(*) FROM cs_work_order WHERE create_time>=? AND create_time<?", hourStart, hourEnd),
                     "每小时新增工单数 " + hourKey + "时");
-            upsert(statDate, "customer", "customers_hour_" + hourKey,
-                    countBetween("SELECT COUNT(*) FROM cs_customer WHERE del_flag=0 AND create_time>=? AND create_time<?", hourStart, hourEnd),
+            safeUpsert(statDate, "customer", "customers_hour_" + hourKey,
+                    () -> countBetween("SELECT COUNT(*) FROM cs_customer WHERE del_flag=0 AND create_time>=? AND create_time<?", hourStart, hourEnd),
                     "每小时新增客户数 " + hourKey + "时");
             log.info("每小时统计完成 hour={} date={}", hourKey, statDate);
         } catch (Exception e) {
@@ -97,22 +97,23 @@ public class StatisticsTask {
             LocalDate yesterday = LocalDate.now().minusDays(1);
             LocalDateTime dayStart = yesterday.atStartOfDay();
             LocalDateTime dayEnd = yesterday.plusDays(1).atStartOfDay();
-            upsert(yesterday, "chat", "sessions_day",
-                    countBetween("SELECT COUNT(*) FROM cs_chat_session WHERE create_time>=? AND create_time<?", dayStart, dayEnd),
+            safeUpsert(yesterday, "chat", "sessions_day",
+                    () -> countBetween("SELECT COUNT(*) FROM cs_chat_session WHERE create_time>=? AND create_time<?", dayStart, dayEnd),
                     "每日会话总数");
-            upsert(yesterday, "workorder", "orders_day",
-                    countBetween("SELECT COUNT(*) FROM cs_work_order WHERE create_time>=? AND create_time<?", dayStart, dayEnd),
+            safeUpsert(yesterday, "workorder", "orders_day",
+                    () -> countBetween("SELECT COUNT(*) FROM cs_work_order WHERE create_time>=? AND create_time<?", dayStart, dayEnd),
                     "每日工单总数");
-            Long doneOrders = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM cs_work_order WHERE order_status=3 AND create_time>=? AND create_time<?",
-                    Long.class, java.sql.Timestamp.valueOf(dayStart), java.sql.Timestamp.valueOf(dayEnd));
-            upsert(yesterday, "workorder", "orders_done_day", doneOrders == null ? 0 : doneOrders, "每日已完成工单数");
-            upsert(yesterday, "customer", "customers_day",
-                    countBetween("SELECT COUNT(*) FROM cs_customer WHERE del_flag=0 AND create_time>=? AND create_time<?", dayStart, dayEnd),
+            // 已完成工单按完成时间（update_time）统计，而非创建时间
+            safeUpsert(yesterday, "workorder", "orders_done_day",
+                    () -> countBetween("SELECT COUNT(*) FROM cs_work_order WHERE order_status=3 AND update_time>=? AND update_time<?", dayStart, dayEnd),
+                    "每日已完成工单数");
+            safeUpsert(yesterday, "customer", "customers_day",
+                    () -> countBetween("SELECT COUNT(*) FROM cs_customer WHERE del_flag=0 AND create_time>=? AND create_time<?", dayStart, dayEnd),
                     "每日新增客户数");
-            Long activeAgents = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM cs_agent WHERE del_flag=0 AND agent_status IN (1,2)", Long.class);
-            upsert(yesterday, "chat", "agents_active_day", activeAgents == null ? 0 : activeAgents, "每日活跃坐席数");
+            // 活跃坐席 = 昨日实际接待过会话的坐席（cs_chat_session 无 del_flag 列）
+            safeUpsert(yesterday, "chat", "agents_active_day",
+                    () -> countBetween("SELECT COUNT(DISTINCT agent_id) FROM cs_chat_session WHERE create_time>=? AND create_time<? AND agent_id IS NOT NULL AND agent_id>0", dayStart, dayEnd),
+                    "每日活跃坐席数");
             log.info("每日统计完成 date={}", yesterday);
         } catch (Exception e) {
             log.warn("每日统计任务异常: {}", e.getMessage(), e);
@@ -127,7 +128,13 @@ public class StatisticsTask {
         return count == null ? 0 : count;
     }
 
-    private void upsert(LocalDate statDate, String type, String key, long value, String remark) {
-        jdbcTemplate.update(UPSERT, java.sql.Date.valueOf(statDate), type, key, value, value, remark);
+    /** 单个指标的查询+写入失败只记日志，不影响同一轮其余指标 */
+    private void safeUpsert(LocalDate statDate, String type, String key, Supplier<Long> valueSupplier, String remark) {
+        try {
+            long value = valueSupplier.get();
+            jdbcTemplate.update(UPSERT, java.sql.Date.valueOf(statDate), type, key, value, value, remark);
+        } catch (Exception e) {
+            log.warn("统计指标写入失败 statDate={} key={}: {}", statDate, key, e.getMessage());
+        }
     }
 }

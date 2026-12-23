@@ -1,6 +1,5 @@
 package com.ai.cs.job.task;
 
-import com.ai.cs.job.support.JobLockService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,7 +24,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Component
 public class HealthCheckTask {
 
-    private static final String LOCK_KEY = "job:lock:health-check";
     private static final String REDIS_PROBE_KEY = "job:health:probe";
     private static final String INSERT_LOG = "INSERT INTO cs_operation_log "
             + "(module,operation,status,error_msg,duration,create_time) VALUES (?,?,?,?,?,?)";
@@ -35,9 +33,6 @@ public class HealthCheckTask {
 
     @Resource(name = "stringRedisTemplate")
     private StringRedisTemplate redisTemplate;
-
-    @Resource
-    private JobLockService jobLockService;
 
     /** 健康检查开关 */
     @Value("${job.health-check:true}")
@@ -55,9 +50,6 @@ public class HealthCheckTask {
     @Scheduled(fixedRate = 300000)
     public void healthCheck() {
         if (!healthCheckEnabled) {
-            return;
-        }
-        if (!jobLockService.tryLock(LOCK_KEY, Duration.ofSeconds(60))) {
             return;
         }
         long start = System.currentTimeMillis();
@@ -90,7 +82,6 @@ public class HealthCheckTask {
             } catch (Exception e) {
                 log.warn("健康检查结果写审计失败: {}", e.getMessage());
             }
-            jobLockService.unlock(LOCK_KEY);
         }
     }
 
